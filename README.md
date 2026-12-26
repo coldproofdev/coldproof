@@ -11,8 +11,10 @@ Open-source Go CLI (`Apache-2.0`) for **AWS RDS PostgreSQL and Aurora PostgreSQL
 
 ## Quick Start (`coldproof scan`)
 
+Prebuilt `darwin`, `linux`, and `windows` (`amd64` / `arm64`) binaries with SHA-256 checksums are published on [GitHub Releases](https://github.com/coldproofdev/coldproof/releases).
+
 ```bash
-# Install or build from source (Go 1.24+)
+# Install via Go toolchain (Go 1.25+)
 go install github.com/coldproofdev/coldproof/cmd/coldproof@latest
 # or in a local checkout:
 go build -o bin/coldproof ./cmd/coldproof

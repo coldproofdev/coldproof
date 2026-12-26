@@ -11,6 +11,36 @@ import (
 	"github.com/coldproofdev/coldproof/internal/scan"
 )
 
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (ew *errWriter) Write(p []byte) (int, error) {
+	if ew.err != nil {
+		return 0, ew.err
+	}
+	n, err := ew.w.Write(p)
+	if err != nil {
+		ew.err = err
+	}
+	return n, err
+}
+
+func (ew *errWriter) printf(format string, args ...any) {
+	if ew.err != nil {
+		return
+	}
+	_, ew.err = fmt.Fprintf(ew.w, format, args...)
+}
+
+func (ew *errWriter) println(args ...any) {
+	if ew.err != nil {
+		return
+	}
+	_, ew.err = fmt.Fprintln(ew.w, args...)
+}
+
 // WriteJSON serializes the scan report as indented JSON.
 func WriteJSON(w io.Writer, rep *scan.Report) error {
 	enc := json.NewEncoder(w)
@@ -23,18 +53,19 @@ func WriteJSON(w io.Writer, rep *scan.Report) error {
 // 2. Which databases to upgrade first
 // 3. Upgrade targets & forced-upgrade exposure
 func WriteTable(w io.Writer, rep *scan.Report) error {
-	fmt.Fprintf(w, "COLDPROOF POSTGRESQL UPGRADE & EXTENDED SUPPORT AUDIT (%s)\n", rep.GeneratedAt.Format("2006-01-02 15:04 UTC"))
-	fmt.Fprintf(w, "Regions scanned: %s | Databases evaluated: %d\n\n", strings.Join(rep.RegionsScanned, ", "), rep.TotalTargets)
+	ew := &errWriter{w: w}
+	ew.printf("COLDPROOF POSTGRESQL UPGRADE & EXTENDED SUPPORT AUDIT (%s)\n", rep.GeneratedAt.Format("2006-01-02 15:04 UTC"))
+	ew.printf("Regions scanned: %s | Databases evaluated: %d\n\n", strings.Join(rep.RegionsScanned, ", "), rep.TotalTargets)
 
-	fmt.Fprintf(w, "1. COST & OPERATIONAL RISK SUMMARY\n")
-	fmt.Fprintf(w, "   Active Extended Support burn:       $%.2f / month ($%.2f / year)\n", rep.ActiveMonthlyBurnUSD, rep.ActiveAnnualBurnUSD)
-	fmt.Fprintf(w, "   Additional burn starting <=90 days: +$%.2f / month (new enrollments & Year-3 step-ups)\n", rep.Upcoming90dMonthlyUSD)
-	fmt.Fprintf(w, "   Forced AWS auto-upgrade exposure:   %d database(s) (Extended Support disabled, <=180d or past EOL)\n", rep.ForcedUpgradeRiskCount)
-	fmt.Fprintf(w, "   Failed automatic upgrade rollbacks: %d database(s) (%d total recent major upgrade failures)\n\n", rep.FailedAutoUpgradeCount, rep.RecentUpgradeFailureCount)
+	ew.printf("1. COST & OPERATIONAL RISK SUMMARY\n")
+	ew.printf("   Active Extended Support burn:       $%.2f / month ($%.2f / year)\n", rep.ActiveMonthlyBurnUSD, rep.ActiveAnnualBurnUSD)
+	ew.printf("   Additional burn starting <=90 days: +$%.2f / month (new enrollments & Year-3 step-ups)\n", rep.Upcoming90dMonthlyUSD)
+	ew.printf("   Forced AWS auto-upgrade exposure:   %d database(s) (Extended Support disabled, <=180d or past EOL)\n", rep.ForcedUpgradeRiskCount)
+	ew.printf("   Failed automatic upgrade rollbacks: %d database(s) (%d total recent major upgrade failures)\n\n", rep.FailedAutoUpgradeCount, rep.RecentUpgradeFailureCount)
 
 	if len(rep.Findings) == 0 {
-		fmt.Fprintln(w, "No RDS PostgreSQL or Aurora PostgreSQL resources found in scanned regions.")
-		return nil
+		ew.println("No RDS PostgreSQL or Aurora PostgreSQL resources found in scanned regions.")
+		return ew.err
 	}
 
 	usedFallback := false
@@ -47,9 +78,10 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 		}
 	}
 
-	fmt.Fprintf(w, "2. PRIORITIZED UPGRADE ORDER & TARGETS\n")
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "RANK\tPRIORITY\tREGION\tIDENTIFIER\tENGINE\tSTATE\tACTIVE/MO\tPROJ YR1-2/MO\tRATE SRC\tCUSTOM PG\tTARGETS")
+	ew.printf("2. PRIORITIZED UPGRADE ORDER & TARGETS\n")
+	tw := tabwriter.NewWriter(ew, 0, 4, 2, ' ', 0)
+	tew := &errWriter{w: tw}
+	tew.println("RANK\tPRIORITY\tREGION\tIDENTIFIER\tENGINE\tSTATE\tACTIVE/MO\tPROJ YR1-2/MO\tRATE SRC\tCUSTOM PG\tTARGETS")
 	for _, f := range rep.Findings {
 		targets := "unknown"
 		if f.TargetEligibilityKnown {
@@ -73,8 +105,7 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 		} else if f.RateSource != pricing.SourcePriceListAPI {
 			rateSrcLabel = "partial-fallback"
 		}
-		fmt.Fprintf(
-			tw,
+		tew.printf(
 			"#%d\t%s\t%s\t%s\t%s %s\t%s\t$%.2f\t%s\t%s\t%s\t%s\n",
 			f.PriorityRank,
 			f.PriorityTier,
@@ -90,27 +121,30 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 			targets,
 		)
 	}
+	if tew.err != nil {
+		return tew.err
+	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
 
-	fmt.Fprintln(w, "\nNotes:")
+	ew.println("\nNotes:")
 	switch {
 	case usedFallback && !usedLiveAPI:
-		fmt.Fprintln(w, "  - Costs use documented US baseline Extended Support fallback rates (us-fallback); regional AWS Price List rates may differ.")
+		ew.println("  - Costs use documented US baseline Extended Support fallback rates (us-fallback); regional AWS Price List rates may differ.")
 	case usedFallback && usedLiveAPI:
-		fmt.Fprintln(w, "  - Costs mix live AWS Price List rates (price-list) and documented US baseline fallback rates (us-fallback / partial-fallback).")
+		ew.println("  - Costs mix live AWS Price List rates (price-list) and documented US baseline fallback rates (us-fallback / partial-fallback).")
 	default:
-		fmt.Fprintln(w, "  - Costs are estimates derived from live AWS Price List rates (Multi-AZ standbys & per-instance Aurora Serverless v2 ACUs included).")
+		ew.println("  - Costs are estimates derived from live AWS Price List rates (Multi-AZ standbys & per-instance Aurora Serverless v2 ACUs included).")
 	}
-	fmt.Fprintln(w, "  - * indicates conditional exposure on opted-out databases (charged only if AWS automatic upgrade fails and rolls back into Extended Support).")
-	fmt.Fprintln(w, "  - Databases with FAILED_AUTO_UPGRADE or Extended Support disabled near EOL require immediate rehearsal before AWS maintenance windows.")
+	ew.println("  - * indicates conditional exposure on opted-out databases (charged only if AWS automatic upgrade fails and rolls back into Extended Support).")
+	ew.println("  - Databases with FAILED_AUTO_UPGRADE or Extended Support disabled near EOL require immediate rehearsal before AWS maintenance windows.")
 
 	if len(rep.Warnings) > 0 {
-		fmt.Fprintln(w, "\nWarnings:")
+		ew.println("\nWarnings:")
 		for _, warn := range rep.Warnings {
-			fmt.Fprintf(w, "  ! %s\n", warn)
+			ew.printf("  ! %s\n", warn)
 		}
 	}
-	return nil
+	return ew.err
 }

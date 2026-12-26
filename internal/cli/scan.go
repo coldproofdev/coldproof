@@ -32,7 +32,7 @@ func newScanCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scan",
 		Short: "Read-only audit of RDS & Aurora PostgreSQL Extended Support cost, forced-upgrade risk, and upgrade priority",
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) (runErr error) {
 			ctx := cmd.Context()
 
 			var loadOpts []func(*awsconfig.LoadOptions) error
@@ -82,7 +82,11 @@ func newScanCmd() *cobra.Command {
 				if createErr != nil {
 					return fmt.Errorf("create output file %q: %w", outPath, createErr)
 				}
-				defer f.Close()
+				defer func() {
+					if cerr := f.Close(); cerr != nil && runErr == nil {
+						runErr = fmt.Errorf("close output file %q: %w", outPath, cerr)
+					}
+				}()
 				out = f
 			}
 
