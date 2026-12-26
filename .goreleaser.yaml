@@ -47,6 +47,30 @@ checksum:
   name_template: "{{ .ProjectName }}_{{ .Version }}_checksums.txt"
   algorithm: sha256
 
+dockers_v2:
+  - id: coldproof
+    dockerfile: Dockerfile.goreleaser
+    ids:
+      - coldproof
+    images:
+      - ghcr.io/coldproofdev/coldproof
+    tags:
+      - "{{ .Version }}"
+      - "v{{ .Version }}"
+      - "v{{ .Major }}.{{ .Minor }}"
+      - "latest"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      "org.opencontainers.image.title": "coldproof"
+      "org.opencontainers.image.description": "Read-only AWS RDS & Aurora PostgreSQL Extended Support and upgrade-risk auditor"
+      "org.opencontainers.image.url": "https://coldproof.dev"
+      "org.opencontainers.image.source": "https://github.com/coldproofdev/coldproof"
+      "org.opencontainers.image.version": "{{ .Version }}"
+      "org.opencontainers.image.revision": "{{ .FullCommit }}"
+      "org.opencontainers.image.licenses": "Apache-2.0"
+
 changelog:
   sort: asc
   filters:

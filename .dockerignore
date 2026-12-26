@@ -1,0 +1,13 @@
+.git
+.github
+bin/
+dist/
+hack/
+cmd/phase0/
+.coldproof/
+evidence/
+reports/
+*.md
+.env*
+*.pem
+*.key
