@@ -1,0 +1,35 @@
+# Binaries and build artifacts
+/bin/
+/dist/
+/coldproof
+/phase0
+*.exe
+*.test
+*.out
+*.zip
+
+# Local Phase 0 harness, sandbox scripts, and runtime artifacts (kept local-only)
+/hack/
+/cmd/phase0/
+/.coldproof/
+/evidence/
+/reports/
+phase0-results*.json
+phase0-report*.html
+phase0-unexpected-resources.json
+
+# Environment and secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Python bytecode and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/

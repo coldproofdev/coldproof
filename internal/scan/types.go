@@ -1,0 +1,102 @@
+package scan
+
+import (
+	"time"
+
+	"github.com/coldproofdev/coldproof/internal/pricing"
+)
+
+// LifecycleState represents the Extended Support & forced-upgrade classification.
+type LifecycleState string
+
+const (
+	StateFailedAutoUpgrade      LifecycleState = "FAILED_AUTO_UPGRADE"
+	StateExtendedUpgradeFailed  LifecycleState = "EXTENDED_SUPPORT_UPGRADE_FAILED"
+	StateDisabledUpgradePending LifecycleState = "DISABLED_UPGRADE_PENDING"
+	StateDisabledApproachingEOL LifecycleState = "DISABLED_APPROACHING_EOL"
+	StateEnabledActiveSurcharge LifecycleState = "ENABLED_IN_EXTENDED_SUPPORT"
+	StateEnabledApproachingEOL  LifecycleState = "ENABLED_APPROACHING_EOL"
+	StateStandardSupport        LifecycleState = "STANDARD_SUPPORT"
+)
+
+type PriorityTier string
+
+const (
+	PriorityP0Critical PriorityTier = "P0-CRITICAL"
+	PriorityP1High     PriorityTier = "P1-HIGH"
+	PriorityP2Medium   PriorityTier = "P2-MEDIUM"
+	PriorityP3Low      PriorityTier = "P3-LOW"
+)
+
+// MajorLifecycle captures authoritative AWS dates from DescribeDBMajorEngineVersions.
+type MajorLifecycle struct {
+	Engine                   string     `json:"engine"`
+	MajorVersion             string     `json:"major_version"`
+	StandardSupportEndDate   *time.Time `json:"standard_support_end_date,omitempty"`
+	ExtendedSupportStartDate *time.Time `json:"extended_support_start_date,omitempty"`
+	ExtendedSupportEndDate   *time.Time `json:"extended_support_end_date,omitempty"`
+	Year3StartDate           *time.Time `json:"year_3_start_date,omitempty"`
+}
+
+// TargetFinding represents one logical database unit evaluated by coldproof scan.
+type TargetFinding struct {
+	PriorityRank    int          `json:"priority_rank"`
+	PriorityTier    PriorityTier `json:"priority_tier"`
+	PriorityScore   float64      `json:"priority_score"`
+	PriorityReasons []string     `json:"priority_reasons"`
+
+	Region               string  `json:"region"`
+	Identifier           string  `json:"identifier"`
+	ResourceKind         string  `json:"resource_kind"` // "rds-instance" | "aurora-cluster" | "rds-multiaz-cluster"
+	Engine               string  `json:"engine"`        // "postgres" | "aurora-postgresql"
+	EngineVersion        string  `json:"engine_version"`
+	MajorVersion         string  `json:"major_version"`
+	InstanceClassSummary string  `json:"instance_class_summary"`
+	MultiAZ              bool    `json:"multi_az"`
+	BilledNodeCount      int     `json:"billed_node_count"`
+	TotalBilledVCPUs     int     `json:"total_billed_vcpus,omitempty"`
+	TotalEstimatedACUs   float64 `json:"total_estimated_acus,omitempty"`
+	ACUSource            string  `json:"acu_source,omitempty"`
+
+	EngineLifecycleSupport string         `json:"engine_lifecycle_support"`
+	State                  LifecycleState `json:"state"`
+	StateSummary           string         `json:"state_summary"`
+	StandardSupportEnd     *time.Time     `json:"standard_support_end,omitempty"`
+	DaysUntilStandardEOL   int            `json:"days_until_standard_eol"`
+	Year3SupportStart      *time.Time     `json:"year_3_support_start,omitempty"`
+	DaysUntilYear3         int            `json:"days_until_year_3,omitempty"`
+
+	ActiveMonthlyUSD           float64                `json:"active_monthly_usd"`
+	ActiveAnnualUSD            float64                `json:"active_annual_usd"`
+	ProjectedYr12MonthlyUSD    float64                `json:"projected_yr1_2_monthly_usd"`
+	ProjectedYr3MonthlyUSD     float64                `json:"projected_yr3_monthly_usd"`
+	Upcoming90dDeltaMonthlyUSD float64                `json:"upcoming_90d_delta_monthly_usd"`
+	ExposureCondition          string                 `json:"exposure_condition"` // "active", "projected_at_eol", or "conditional_if_auto_upgrade_fails"
+	RateSource                 string                 `json:"rate_source"`
+	RateProvenance             pricing.RateProvenance `json:"rate_provenance"`
+
+	CustomParameterGroup       bool     `json:"custom_parameter_group"`
+	ParameterGroupNames        []string `json:"parameter_group_names,omitempty"`
+	ReadReplicaCount           int      `json:"read_replica_count"`
+	PendingEngineVersion       string   `json:"pending_engine_version,omitempty"`
+	RecentFailedUpgradeEvt     string   `json:"recent_failed_upgrade_event,omitempty"`
+	RecentUpgradeFailureOrigin string   `json:"recent_upgrade_failure_origin,omitempty"` // "automatic" | "manual" | "unknown"
+	TargetEligibilityKnown     bool     `json:"target_eligibility_known"`
+	ValidMajorTargets          []string `json:"valid_major_targets,omitempty"`
+	RehearsalSupported         bool     `json:"rehearsal_supported"` // true for rds-instance (v0.2 scope)
+}
+
+// Report is the top-level structured output of coldproof scan.
+type Report struct {
+	GeneratedAt               time.Time       `json:"generated_at"`
+	RegionsScanned            []string        `json:"regions_scanned"`
+	TotalTargets              int             `json:"total_targets"`
+	ActiveMonthlyBurnUSD      float64         `json:"active_monthly_burn_usd"`
+	ActiveAnnualBurnUSD       float64         `json:"active_annual_burn_usd"`
+	Upcoming90dMonthlyUSD     float64         `json:"upcoming_90d_monthly_usd"`
+	ForcedUpgradeRiskCount    int             `json:"forced_upgrade_risk_count"`
+	FailedAutoUpgradeCount    int             `json:"failed_auto_upgrade_count"`
+	RecentUpgradeFailureCount int             `json:"recent_upgrade_failure_count"`
+	Findings                  []TargetFinding `json:"findings"`
+	Warnings                  []string        `json:"warnings,omitempty"`
+}

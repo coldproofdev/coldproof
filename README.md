@@ -1,0 +1,57 @@
+# Coldproof (`coldproof.dev`)
+
+Open-source Go CLI (`Apache-2.0`) for **AWS RDS PostgreSQL and Aurora PostgreSQL** that answers your major-version upgrade exposure and priority questions in one read-only scan:
+
+1. **How much is delaying our upgrade costing (or about to cost)?**
+   Calculates active and upcoming 90-day Extended Support exposure across provisioned Single-AZ/Multi-AZ instances (counting billed Multi-AZ standbys), Multi-AZ DB clusters, and per-instance Aurora Serverless v2 ACU usage via the AWS Price List API — including Year-3 (`2x`) rate step-ups and conditional exposure (`*`) on opted-out instances.
+2. **Which databases need attention first?**
+   Deterministically ranks your fleet across post-EOL failed automatic upgrade rollbacks, recent post-EOL upgrade failures, imminent forced AWS auto-upgrades (`EngineLifecycleSupport=open-source-rds-extended-support-disabled`), custom parameter groups, and read-replica fanout.
+3. **What exact target versions are eligible?**
+   Queries `DescribeDBMajorEngineVersions` and exact per-minor `DescribeDBEngineVersions` metadata so minor-version upgrade eligibility is preserved without cross-minor guessing.
+
+## Quick Start (`coldproof scan`)
+
+```bash
+# Install or build from source (Go 1.24+)
+go install github.com/coldproofdev/coldproof/cmd/coldproof@latest
+# or in a local checkout:
+go build -o bin/coldproof ./cmd/coldproof
+
+# Audit RDS & Aurora PostgreSQL in specific regions (100% read-only)
+coldproof scan --regions us-east-1,us-west-2
+
+# Discover and scan all enabled AWS regions, exporting structured JSON
+coldproof scan --all-regions --format json --out scan-report.json
+```
+
+## Minimal Read-Only IAM Policy (`coldproof scan`)
+
+`coldproof scan` requires zero data-plane, snapshot, or mutation permissions:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBClusters",
+        "rds:DescribeDBMajorEngineVersions",
+        "rds:DescribeDBEngineVersions",
+        "rds:DescribeEvents",
+        "ec2:DescribeRegions",
+        "pricing:GetProducts",
+        "cloudwatch:GetMetricStatistics"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+*(If `pricing:GetProducts` is omitted, pass `--offline-rates` to use documented baseline US Extended Support rates with explicit `baseline_fallback` rate provenance.)*
+
+## License
+
+Apache License 2.0 — see [LICENSE](./LICENSE).
