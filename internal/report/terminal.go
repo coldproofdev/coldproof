@@ -146,14 +146,19 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 	ew.println("\nNotes:")
 	switch {
 	case usedFallback && !usedLiveAPI:
-		ew.println("  - Costs use documented US baseline Extended Support fallback rates (us-fallback); regional AWS Price List rates may differ.")
+		ew.println("  - Costs use documented US baseline Extended Support fallback rates (us-fallback);")
+		ew.println("    regional AWS Price List rates may differ.")
 	case usedFallback && usedLiveAPI:
-		ew.println("  - Costs mix live AWS Price List rates (price-list) and documented US baseline fallback rates (us-fallback / partial-fallback).")
+		ew.println("  - Costs mix live AWS Price List rates (price-list) and documented US baseline")
+		ew.println("    Extended Support fallback rates (us-fallback / partial-fallback).")
 	default:
-		ew.println("  - Costs are estimates derived from live AWS Price List rates (Multi-AZ standbys & per-instance Aurora Serverless v2 ACUs included).")
+		ew.println("  - Costs are estimates derived from live AWS Price List rates (Multi-AZ standbys")
+		ew.println("    and per-instance Aurora Serverless v2 ACUs included).")
 	}
-	ew.println("  - * indicates conditional exposure on opted-out databases (charged only if AWS automatic upgrade fails and rolls back into Extended Support).")
-	ew.println("  - Databases with FAILED_AUTO_UPGRADE or Extended Support disabled near EOL should be tested on a snapshot copy before AWS maintenance windows.")
+	ew.println("  - * marks conditional exposure on opted-out databases (charged only if AWS")
+	ew.println("    automatic upgrade fails and rolls back into Extended Support).")
+	ew.println("  - Test FAILED_AUTO_UPGRADE and opted-out near-EOL databases on a snapshot copy")
+	ew.println("    before AWS maintenance windows.")
 
 	var degradedCov []scan.RegionCoverage
 	for _, cov := range rep.RegionCoverage {
