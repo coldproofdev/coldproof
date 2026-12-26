@@ -17,10 +17,17 @@ Prebuilt `darwin`, `linux`, and `windows` (`amd64` / `arm64`) binaries with SHA-
 # Run via zero-shell Chainguard container image (linux/amd64 & linux/arm64)
 docker run --rm \
   -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
-  ghcr.io/coldproofdev/coldproof:latest scan --regions us-east-1,us-west-2
+  ghcr.io/coldproofdev/coldproof:0.1.4 scan --regions us-east-1,us-west-2
+
+# Download, verify SHA-256 checksum, and extract release binary (macOS or Linux)
+OS=$(uname -s | tr '[:upper:]' '[:lower:]') ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+curl -fsSLO "https://github.com/coldproofdev/coldproof/releases/download/v0.1.4/coldproof_0.1.4_${OS}_${ARCH}.tar.gz" \
+  && curl -fsSLO https://github.com/coldproofdev/coldproof/releases/download/v0.1.4/coldproof_0.1.4_checksums.txt \
+  && (sha256sum --ignore-missing -c coldproof_0.1.4_checksums.txt 2>/dev/null || shasum -a 256 --ignore-missing -c coldproof_0.1.4_checksums.txt) \
+  && tar -xzf "coldproof_0.1.4_${OS}_${ARCH}.tar.gz" coldproof
 
 # Install via Go toolchain (Go 1.25+)
-go install github.com/coldproofdev/coldproof/cmd/coldproof@latest
+go install github.com/coldproofdev/coldproof/cmd/coldproof@v0.1.4
 # or in a local checkout:
 go build -o bin/coldproof ./cmd/coldproof
 

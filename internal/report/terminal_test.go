@@ -99,3 +99,42 @@ func TestWriteTable_SurfacesIncompleteTotalsAndDegradedEventCoverage(t *testing.
 		}
 	}
 }
+
+func TestWriteTable_WrapsLongWarnings(t *testing.T) {
+	rep := &scan.Report{
+		GeneratedAt:    time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC),
+		RegionsScanned: []string{"us-west-2"},
+		TotalTargets:   1,
+		Warnings: []string{
+			"us-west-2 aurora-postgresql 13: AWS Price List has no exact major-13 SKU for USW2-ExtendedSupport:Yr3:AuroraPostgreSQL12; used cross-major proxy SKU(s) (verify regional equivalence)",
+		},
+		Findings: []scan.TargetFinding{
+			{
+				PriorityRank:      1,
+				PriorityTier:      scan.PriorityP1High,
+				Region:            "us-west-2",
+				Identifier:        "metrics-asv2",
+				Engine:            "aurora-postgresql",
+				EngineVersion:     "13.18",
+				State:             scan.StateEnabledActiveSurcharge,
+				ExposureCondition: "active",
+				RateSource:        pricing.SourcePriceListAPI,
+			},
+		},
+	}
+
+	var buf bytes.Buffer
+	if err := WriteTable(&buf, rep); err != nil {
+		t.Fatalf("WriteTable failed: %v", err)
+	}
+	inWarnings := false
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if line == "Warnings:" {
+			inWarnings = true
+			continue
+		}
+		if inWarnings && line != "" && len(line) > 126 {
+			t.Errorf("warning line exceeded 126 chars (%d): %q", len(line), line)
+		}
+	}
+}

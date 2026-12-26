@@ -178,8 +178,33 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 	if len(rep.Warnings) > 0 {
 		ew.println("\nWarnings:")
 		for _, warn := range rep.Warnings {
-			ew.printf("  ! %s\n", warn)
+			for _, line := range wrapWarningLine(warn, 126) {
+				ew.println(line)
+			}
 		}
 	}
 	return ew.err
+}
+
+func wrapWarningLine(warn string, maxWidth int) []string {
+	const (
+		firstPrefix = "  ! "
+		contPrefix  = "    "
+	)
+	words := strings.Fields(warn)
+	if len(words) == 0 {
+		return nil
+	}
+	var lines []string
+	cur := firstPrefix + words[0]
+	for _, w := range words[1:] {
+		if len(cur)+1+len(w) <= maxWidth {
+			cur += " " + w
+		} else {
+			lines = append(lines, cur)
+			cur = contPrefix + w
+		}
+	}
+	lines = append(lines, cur)
+	return lines
 }
