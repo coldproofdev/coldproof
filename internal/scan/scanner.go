@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -169,9 +170,7 @@ func (s *Scanner) evaluateStandaloneInstance(
 	if s.Rates != nil {
 		rates = s.Rates.GetRatesForMajor(ctx, rc.Region, eng, major)
 	}
-	if pw := proxyRateWarning(rc.Region, eng, major, false, rates.Provenance); pw != "" {
-		warnings = append(warnings, pw)
-	}
+	warnings = append(warnings, rateWarnings(rc.Region, eng, major, false, rates)...)
 
 	yr12Monthly := float64(totalVCPUs) * rates.Year1To2PerVCPUHr * pricing.HoursPerMonth
 	yr3Monthly := float64(totalVCPUs) * rates.Year3PerVCPUHr * pricing.HoursPerMonth
@@ -198,7 +197,7 @@ func (s *Scanner) evaluateStandaloneInstance(
 	failEv := failedEvents["instance:"+id]
 
 	state, summary, activeMonthly, upcomingDelta, exposureCond := classifyStateAndCost(
-		now, lcSetting, lc, pendingVer, failEv, yr12Monthly, yr3Monthly,
+		now, major, lcSetting, lc, pendingVer, failEv, yr12Monthly, yr3Monthly,
 	)
 	targets, targetsKnown := lookupExactUpgradeTargets(upgradeTargets, eng, ver)
 
@@ -328,12 +327,10 @@ func (s *Scanner) evaluateCluster(
 		}
 	}
 
-	if pw := proxyRateWarning(rc.Region, eng, major, totalACUs > 0, rates.Provenance); pw != "" {
-		warnings = append(warnings, pw)
-	}
+	warnings = append(warnings, rateWarnings(rc.Region, eng, major, totalACUs > 0, rates)...)
 
 	state, summary, activeMonthly, upcomingDelta, exposureCond := classifyStateAndCost(
-		now, lcSetting, lc, pendingVer, failEv, yr12Monthly, yr3Monthly,
+		now, major, lcSetting, lc, pendingVer, failEv, yr12Monthly, yr3Monthly,
 	)
 	targets, targetsKnown := lookupExactUpgradeTargets(upgradeTargets, eng, ver)
 
@@ -398,7 +395,16 @@ type upgradeFailureEvent struct {
 	Origin  string // "automatic" | "manual" | "unknown"
 }
 
-func proxyRateWarning(region, engine, major string, usesACU bool, prov pricing.RateProvenance) string {
+func rateWarnings(region, engine, major string, usesACU bool, rates pricing.Rates) []string {
+	var out []string
+	switch rates.Source {
+	case pricing.SourceBaselineFallback:
+		out = append(out, fmt.Sprintf("%s %s: using documented US baseline Extended Support fallback rates (regional AWS Price List rates were unavailable or --offline-rates was set)", region, engine))
+	case "partial_price_list_api":
+		out = append(out, fmt.Sprintf("%s %s: partial AWS Price List match; missing tiers fell back to documented US baseline rates", region, engine))
+	}
+
+	prov := rates.Provenance
 	var proxies []string
 	if prov.Year1To2VCPUMatch == pricing.MatchCrossMajorProxy && prov.Year1To2VCPUSKU != "" {
 		proxies = append(proxies, prov.Year1To2VCPUSKU)
@@ -414,14 +420,31 @@ func proxyRateWarning(region, engine, major string, usesACU bool, prov pricing.R
 			proxies = append(proxies, prov.Year3ACUSKU)
 		}
 	}
-	if len(proxies) == 0 {
-		return ""
+	if len(proxies) > 0 {
+		out = append(out, fmt.Sprintf("%s %s %s: AWS Price List has no exact major-%s SKU for %s; used cross-major proxy SKU(s) (verify regional equivalence)", region, engine, major, major, strings.Join(proxies, ", ")))
 	}
-	return fmt.Sprintf("%s %s %s: AWS Price List has no exact major-%s SKU for %s; used cross-major proxy SKU(s) (verify regional equivalence)", region, engine, major, major, strings.Join(proxies, ", "))
+	return out
+}
+
+func formatYear3RateMultiplier(yr12Monthly, yr3Monthly float64) string {
+	if yr12Monthly <= 0 || yr3Monthly <= 0 {
+		return "Year 3 rate"
+	}
+	ratio := yr3Monthly / yr12Monthly
+	if math.Abs(ratio-math.Round(ratio)) < 0.005 {
+		return fmt.Sprintf("%.0fx rate", math.Round(ratio))
+	}
+	return fmt.Sprintf("%.2fx rate", ratio)
+}
+
+func isMajorUpgradePending(srcMajor, pendingVer string) bool {
+	pMaj := parseMajorVersion(pendingVer)
+	return srcMajor != "" && pMaj != "" && pMaj != srcMajor
 }
 
 func classifyStateAndCost(
 	now time.Time,
+	srcMajor string,
 	lcSetting string,
 	lc MajorLifecycle,
 	pendingEngineVer string,
@@ -433,6 +456,8 @@ func classifyStateAndCost(
 	inYear3 := lc.Year3StartDate != nil && !now.Before(*lc.Year3StartDate)
 	daysUntilEOL := computeDaysUntil(now, lc.StandardSupportEndDate)
 	daysUntilYr3 := computeDaysUntil(now, lc.Year3StartDate)
+	yr3Mult := formatYear3RateMultiplier(yr12Monthly, yr3Monthly)
+	pendingMajor := isMajorUpgradePending(srcMajor, pendingEngineVer)
 
 	if inExtended && lcSetting != LifecycleExtendedDisabled {
 		if inYear3 {
@@ -468,28 +493,36 @@ func classifyStateAndCost(
 	}
 
 	// 2. Disabled Extended Support: projected figure is conditional exposure (only billed if auto-upgrade fails and AWS rolls back).
+	// Ignore pending minor patches (e.g. 15.15 -> 15.16), and attribute pre-EOL queued major upgrades separately from forced AWS EOL auto-upgrades.
 	if lcSetting == LifecycleExtendedDisabled {
-		if pendingEngineVer != "" || inExtended || (lc.StandardSupportEndDate != nil && daysUntilEOL <= 14) {
+		if inExtended || (lc.StandardSupportEndDate != nil && daysUntilEOL <= 14) {
 			return StateDisabledUpgradePending,
-				"Extended Support disabled with major upgrade pending/imminent; conditional surcharge applies only if automatic upgrade fails and rolls back",
+				"Extended Support disabled at/past standard-support EOL; forced AWS auto-upgrade imminent/due (conditional surcharge applies if automatic upgrade fails and rolls back)",
 				0,
 				0,
 				"conditional_if_auto_upgrade_fails"
 		}
-		return StateDisabledApproachingEOL,
-			fmt.Sprintf("Extended Support disabled; AWS will forcibly auto-upgrade after standard support ends in %d days (conditional surcharge if auto-upgrade fails)", daysUntilEOL),
-			0,
-			0,
-			"conditional_if_auto_upgrade_fails"
+		if lc.StandardSupportEndDate != nil && daysUntilEOL <= 180 {
+			msg := fmt.Sprintf("Extended Support disabled; AWS will forcibly auto-upgrade after standard support ends in %d days (conditional surcharge if auto-upgrade fails)", daysUntilEOL)
+			if pendingMajor {
+				msg += fmt.Sprintf(" (operator/maintenance major upgrade to %s currently queued)", pendingEngineVer)
+			}
+			return StateDisabledApproachingEOL, msg, 0, 0, "conditional_if_auto_upgrade_fails"
+		}
+		msg := fmt.Sprintf("Within standard support window (Extended Support disabled; standard support ends in %d days)", daysUntilEOL)
+		if pendingMajor {
+			msg = fmt.Sprintf("Within standard support window (queued major upgrade to %s pending maintenance window; Extended Support disabled)", pendingEngineVer)
+		}
+		return StateStandardSupport, msg, 0, 0, "conditional_if_auto_upgrade_fails"
 	}
 
 	// 3. Enabled Extended Support.
 	if inExtended {
 		tierLabel := "Years 1-2"
 		if inYear3 {
-			tierLabel = "Year 3 (2x rate)"
+			tierLabel = fmt.Sprintf("Year 3 (%s)", yr3Mult)
 		} else if upcoming90dDelta > 0 {
-			tierLabel = fmt.Sprintf("Years 1-2; Year 3 2x step-up +$%.2f/mo in %d days", roundCents(upcoming90dDelta), daysUntilYr3)
+			tierLabel = fmt.Sprintf("Years 1-2; Year 3 (%s) step-up +$%.2f/mo in %d days", yr3Mult, roundCents(upcoming90dDelta), daysUntilYr3)
 		}
 		return StateEnabledActiveSurcharge,
 			fmt.Sprintf("Actively incurring Extended Support surcharges (%s)", tierLabel),
@@ -504,15 +537,21 @@ func classifyStateAndCost(
 
 	if lc.StandardSupportEndDate != nil && daysUntilEOL <= 180 {
 		msg := fmt.Sprintf("Approaching Extended Support surcharge cliff in %d days", daysUntilEOL)
+		if pendingMajor {
+			msg += fmt.Sprintf(" (queued major upgrade to %s pending)", pendingEngineVer)
+		}
 		if failEv.Message != "" {
-			msg += fmt.Sprintf(" (recent %s upgrade attempt failed; still within standard support)", failEv.Origin)
+			msg += fmt.Sprintf(" (recent %s major upgrade attempt failed; still within standard support)", failEv.Origin)
 		}
 		return StateEnabledApproachingEOL, msg, 0, upcoming90dDelta, "projected_at_eol"
 	}
 
 	msg := "Within standard support window"
+	if pendingMajor {
+		msg += fmt.Sprintf(" (queued major upgrade to %s pending)", pendingEngineVer)
+	}
 	if failEv.Message != "" {
-		msg += fmt.Sprintf(" (recent %s upgrade attempt failed; still within standard support)", failEv.Origin)
+		msg += fmt.Sprintf(" (recent %s major upgrade attempt failed; still within standard support)", failEv.Origin)
 	}
 	return StateStandardSupport, msg, 0, 0, "projected_at_eol"
 }
@@ -586,8 +625,9 @@ func scoreDatabasePriority(f *TargetFinding) {
 		score += 5000 + f.ActiveMonthlyUSD
 		reasons = append(reasons, fmt.Sprintf("actively burning $%.2f/mo in Extended Support", f.ActiveMonthlyUSD))
 		if f.Upcoming90dDeltaMonthlyUSD > 0 && f.DaysUntilYear3 > 0 && f.DaysUntilYear3 <= 90 {
+			yr3Mult := formatYear3RateMultiplier(f.ProjectedYr12MonthlyUSD, f.ProjectedYr3MonthlyUSD)
 			score += 800 + f.Upcoming90dDeltaMonthlyUSD
-			reasons = append(reasons, fmt.Sprintf("Year 3 (2x rate) step-up of +$%.2f/mo starts in %d days", f.Upcoming90dDeltaMonthlyUSD, f.DaysUntilYear3))
+			reasons = append(reasons, fmt.Sprintf("Year 3 (%s) step-up of +$%.2f/mo starts in %d days", yr3Mult, f.Upcoming90dDeltaMonthlyUSD, f.DaysUntilYear3))
 		}
 	case StateEnabledApproachingEOL:
 		urgencyBonus := math.Max(0, float64(180-f.DaysUntilStandardEOL)*15)
@@ -596,6 +636,11 @@ func scoreDatabasePriority(f *TargetFinding) {
 	default:
 		score += math.Max(0, 100-float64(f.DaysUntilStandardEOL)/10)
 		reasons = append(reasons, "currently in standard support")
+	}
+
+	if isMajorUpgradePending(f.MajorVersion, f.PendingEngineVersion) && f.State != StateDisabledUpgradePending {
+		score += 300
+		reasons = append(reasons, fmt.Sprintf("queued major upgrade to %s pending maintenance window", f.PendingEngineVersion))
 	}
 
 	if f.RecentFailedUpgradeEvt != "" && f.State != StateFailedAutoUpgrade && f.State != StateExtendedUpgradeFailed {
@@ -823,68 +868,40 @@ func leadDigits(s string) string {
 	return s[:i]
 }
 
-// classifyUpgradeFailureEvent returns (isFailure, origin) where origin is "automatic", "manual", or "unknown".
-// It avoids broad substring false positives such as "Major upgrade finished with no errors" or "failover",
-// while catching verbatim AWS RDS failure strings such as "can not be completed successfully".
+var (
+	reEvtUpgradeWord   = regexp.MustCompile(`(?i)\b(pg_upgrade|upgrades?|upgraded|upgrading)\b`)
+	reEvtMinorWord     = regexp.MustCompile(`(?i)\bminor\b`)
+	reEvtMajorWord     = regexp.MustCompile(`(?i)\b(major|pg_upgrade)\b`)
+	reEvtManualWord    = regexp.MustCompile(`(?i)\b(manual|manually|user-initiated|user\s+initiated)\b`)
+	reEvtAutomaticWord = regexp.MustCompile(`(?i)\b(automatic|automatically|auto-upgrade|auto\s+upgrade)\b`)
+	reEvtFailureTokens = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\b(cannot|can\s+not)\s+be\s+(upgraded|completed)\b`),
+		regexp.MustCompile(`(?i)\bunable\s+to\s+upgrade\b`),
+		regexp.MustCompile(`(?i)\b(failed|failure|aborted|blocked)\b`),
+		regexp.MustCompile(`(?i)\b(rolled\s+back|rollback)\b`),
+		regexp.MustCompile(`(?i)\b[1-9][0-9]*\s+errors?\b`),
+		regexp.MustCompile(`(?i)\b(upgrade|precheck|pre-check)\s+errors?\b`),
+		regexp.MustCompile(`(?i)\berrors?\s+(during|upgrading|in\s+upgrade)\b`),
+	}
+)
+
+// classifyUpgradeFailureEvent separates upgrade type (ignoring minor upgrades), failure/rollback
+// outcome (handling "10 errors" vs "0 errors"/"no errors" and "failed and rollback completed successfully"),
+// and initiation origin ("automatic" | "manual" | "unknown").
 func classifyUpgradeFailureEvent(msg string) (bool, string) {
-	lower := strings.ToLower(strings.TrimSpace(msg))
-	if !strings.Contains(lower, "upgrade") {
+	trimmed := strings.TrimSpace(msg)
+	if !reEvtUpgradeWord.MatchString(trimmed) {
+		return false, ""
+	}
+	if reEvtMinorWord.MatchString(trimmed) && !reEvtMajorWord.MatchString(trimmed) {
 		return false, ""
 	}
 
-	hasExplicitNegation := false
-	for _, strongNeg := range []string{
-		"cannot be upgraded",
-		"can not be upgraded",
-		"cannot be completed",
-		"can not be completed",
-		"unable to upgrade",
-		"failed to upgrade",
-	} {
-		if strings.Contains(lower, strongNeg) {
-			hasExplicitNegation = true
+	matchedFailure := false
+	for _, rx := range reEvtFailureTokens {
+		if rx.MatchString(trimmed) {
+			matchedFailure = true
 			break
-		}
-	}
-
-	if !hasExplicitNegation {
-		for _, nonFailure := range []string{
-			"no error",
-			"no errors",
-			"without error",
-			"0 error",
-			"0 failure",
-			"completed successfully",
-			"upgrade finished",
-			"upgrade complete",
-			"pre-check finished",
-			"pre-check started",
-			"precheck started",
-			"upgrade started",
-		} {
-			if strings.Contains(lower, nonFailure) {
-				return false, ""
-			}
-		}
-	}
-
-	matchedFailure := hasExplicitNegation
-	if !matchedFailure {
-		for _, failPhrase := range []string{
-			"failed",
-			"failure",
-			"rolled back",
-			"rollback",
-			"aborted",
-			"blocked",
-			"upgrade error",
-			"precheck error",
-			"pre-check error",
-		} {
-			if strings.Contains(lower, failPhrase) {
-				matchedFailure = true
-				break
-			}
 		}
 	}
 	if !matchedFailure {
@@ -892,9 +909,9 @@ func classifyUpgradeFailureEvent(msg string) (bool, string) {
 	}
 
 	switch {
-	case strings.Contains(lower, "manual") || strings.Contains(lower, "user-initiated") || strings.Contains(lower, "user initiated"):
+	case reEvtManualWord.MatchString(trimmed):
 		return true, "manual"
-	case strings.Contains(lower, "automatic") || strings.Contains(lower, "auto-upgrade") || strings.Contains(lower, "auto upgrade"):
+	case reEvtAutomaticWord.MatchString(trimmed):
 		return true, "automatic"
 	default:
 		return true, "unknown"

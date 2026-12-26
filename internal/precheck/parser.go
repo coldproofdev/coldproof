@@ -47,18 +47,21 @@ type RehearsalSummary struct {
 }
 
 var (
-	reLibDir       = regexp.MustCompile(`"\$libdir/[a-zA-Z0-9_./\-]+"`)
-	reSingleQuoted = regexp.MustCompile(`'([^'\\]|\\.)*'`)
-	reDoubleQuoted = regexp.MustCompile(`"([^"\\]|\\.)*"`)
-	reDatabaseLine = regexp.MustCompile(`(?i)\b(in database|database)\s*:\s*("[^"]*"|'[^']*'|\S+)`)
-	rePgKeyVal     = regexp.MustCompile(`\(([^)]+)\)=\(([^)]+)\)`)
-	rePasswordKV   = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api_key)\s*(=|:|\s+)\s*\S+`)
-	reConnURI      = regexp.MustCompile(`(?i)postgres(?:ql)?://[^\s"']+`)
-	reEmail        = regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`)
+	reLibDir        = regexp.MustCompile(`"\$libdir/[a-zA-Z0-9_./\-]+"`)
+	reSingleQuoted  = regexp.MustCompile(`'([^'\\]|\\.)*'`)
+	reDoubleQuoted  = regexp.MustCompile(`"([^"\\]|\\.)*"`)
+	reDatabaseLine  = regexp.MustCompile(`(?i)\b(in\s+database|database)\s*:\s*[^\r\n]+`)
+	reLabeledIdent  = regexp.MustCompile(`(?i)\b(relname|attname|table|relation|column|role|user|owner|slot)\s*(:|=)\s*("[^"]*"|'[^']*'|[^\s,;]+)`)
+	reDottedObjPath = regexp.MustCompile(`\b([a-zA-Z_][a-zA-Z0-9_$]*)\.([a-zA-Z_][a-zA-Z0-9_$]*)(?:\.([a-zA-Z_][a-zA-Z0-9_$]*))?\b`)
+	rePgKeyVal      = regexp.MustCompile(`\(([^)]+)\)=\(([^)]+)\)`)
+	rePasswordKV    = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api_key)\s*(=|:|\s+)\s*\S+`)
+	reConnURI       = regexp.MustCompile(`(?i)postgres(?:ql)?://[^\s"']+`)
+	reEmail         = regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`)
+	reSQLTraceCont  = regexp.MustCompile(`(?i)^(select|from|where|and|or|union|with|join|inner|left|order|group|\(|\)|[a-z_]\.[a-z_])`)
 )
 
-// RedactLine strips plain and quoted database/object identifiers, single-quoted literals,
-// passwords, URIs, and emails from log lines while preserving $libdir/<ext> library names.
+// RedactLine strips multiword plain and quoted database names, unquoted dotted schema.table(.column)
+// object paths, single/double-quoted literals, passwords, URIs, and emails while preserving $libdir/<ext>.
 func RedactLine(line string) string {
 	var preservedLibs []string
 	out := reLibDir.ReplaceAllStringFunc(line, func(m string) string {
@@ -66,12 +69,24 @@ func RedactLine(line string) string {
 		return "__COLDPROOF_LIBDIR_" + string(rune('0'+len(preservedLibs)-1)) + "__"
 	})
 	out = reConnURI.ReplaceAllString(out, "postgres://<REDACTED>")
+	out = reEmail.ReplaceAllString(out, "<REDACTED_EMAIL>")
 	out = reDatabaseLine.ReplaceAllString(out, "$1: <REDACTED_DB>")
+	out = reLabeledIdent.ReplaceAllString(out, "$1$2 <REDACTED_ID>")
 	out = rePgKeyVal.ReplaceAllString(out, "($1)=(<REDACTED>)")
 	out = reSingleQuoted.ReplaceAllString(out, "'<REDACTED>'")
 	out = reDoubleQuoted.ReplaceAllString(out, `"<REDACTED_ID>"`)
 	out = rePasswordKV.ReplaceAllString(out, "$1=<REDACTED>")
-	out = reEmail.ReplaceAllString(out, "<REDACTED_EMAIL>")
+	out = reDottedObjPath.ReplaceAllStringFunc(out, func(m string) string {
+		lower := strings.ToLower(m)
+		if strings.HasPrefix(lower, "pg_catalog.") ||
+			strings.HasSuffix(lower, ".log") ||
+			strings.HasSuffix(lower, ".txt") ||
+			strings.HasSuffix(lower, ".sql") ||
+			strings.HasSuffix(lower, ".d") {
+			return m
+		}
+		return "<REDACTED_OBJECT>"
+	})
 	for idx, lib := range preservedLibs {
 		placeholder := "__COLDPROOF_LIBDIR_" + string(rune('0'+idx)) + "__"
 		out = strings.ReplaceAll(out, placeholder, lib)
@@ -101,18 +116,27 @@ func ParsePrecheckLog(rawLog string) []Finding {
 	}
 
 	var fallbackFatalLines []string
+	inVerboseSQL := false
 
 	for _, raw := range lines {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
+			inVerboseSQL = false
 			continue
 		}
 		lower := strings.ToLower(trimmed)
 
-		// Skip pg_upgrade --verbose SQL trace lines ("executing: SELECT ...") in pg_upgrade_internal.log
-		// so passing checks (e.g. pg_prepared_xacts or regtype queries) do not trigger false positives.
+		// Skip pg_upgrade --verbose SQL trace lines ("executing: SELECT ...") and any multi-line
+		// SQL continuations in pg_upgrade_internal.log so internal catalog queries never leak or misfire.
 		if strings.Contains(lower, "executing:") {
+			inVerboseSQL = true
 			continue
+		}
+		if inVerboseSQL {
+			if strings.HasPrefix(raw, "\t") || reSQLTraceCont.MatchString(lower) {
+				continue
+			}
+			inVerboseSQL = false
 		}
 
 		// Defer generic pg_upgrade progress banners ("Checking ... fatal") so they only

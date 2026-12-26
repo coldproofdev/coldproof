@@ -41,9 +41,10 @@ func (m *mockEC2) DescribeRouteTables(context.Context, *ec2.DescribeRouteTablesI
 }
 
 type mockDNS struct {
-	failOpen r53types.FirewallFailOpenStatus
-	rules    []r53types.FirewallRule
-	domains  []string
+	failOpen   r53types.FirewallFailOpenStatus
+	rules      []r53types.FirewallRule
+	pagedRules [][]r53types.FirewallRule
+	domains    []string
 }
 
 func (d *mockDNS) GetFirewallConfig(context.Context, *route53resolver.GetFirewallConfigInput, ...func(*route53resolver.Options)) (*route53resolver.GetFirewallConfigOutput, error) {
@@ -61,7 +62,21 @@ func (d *mockDNS) ListFirewallRuleGroupAssociations(context.Context, *route53res
 		},
 	}, nil
 }
-func (d *mockDNS) ListFirewallRules(context.Context, *route53resolver.ListFirewallRulesInput, ...func(*route53resolver.Options)) (*route53resolver.ListFirewallRulesOutput, error) {
+func (d *mockDNS) ListFirewallRules(_ context.Context, in *route53resolver.ListFirewallRulesInput, _ ...func(*route53resolver.Options)) (*route53resolver.ListFirewallRulesOutput, error) {
+	if len(d.pagedRules) > 0 {
+		pageIdx := 0
+		if in.NextToken != nil && *in.NextToken == "page-2" {
+			pageIdx = 1
+		}
+		var next *string
+		if pageIdx == 0 && len(d.pagedRules) > 1 {
+			next = aws.String("page-2")
+		}
+		return &route53resolver.ListFirewallRulesOutput{
+			FirewallRules: d.pagedRules[pageIdx],
+			NextToken:     next,
+		}, nil
+	}
 	if len(d.rules) > 0 {
 		return &route53resolver.ListFirewallRulesOutput{FirewallRules: d.rules}, nil
 	}
@@ -146,5 +161,41 @@ func TestVerifyRehearsalVPC_CleanAndDriftCases(t *testing.T) {
 	}
 	if _, err := VerifyRehearsalVPC(ctx, ec2Clean4, dnsBypass, "vpc-reh", "sg-reh"); err == nil || !strings.Contains(err.Error(), "higher-priority ALLOW") {
 		t.Fatalf("expected higher-priority ALLOW rule bypass to fail pre-flight, got: %v", err)
+	}
+
+	// 6. Drift #5: Outbound SG rule targeting a PrefixListId -> ABORT.
+	ec2PrefixList, dns5 := cleanFixtures()
+	ec2PrefixList.sgRules = append(ec2PrefixList.sgRules, ec2types.SecurityGroupRule{
+		SecurityGroupRuleId: aws.String("sgr-pl"),
+		IsEgress:            aws.Bool(true),
+		PrefixListId:        aws.String("pl-63a5400a"),
+	})
+	if _, err := VerifyRehearsalVPC(ctx, ec2PrefixList, dns5, "vpc-reh", "sg-reh"); err == nil || !strings.Contains(err.Error(), "prefixList=\"pl-63a5400a\"") {
+		t.Fatalf("expected PrefixListId egress rule to fail pre-flight, got: %v", err)
+	}
+
+	// 7. Drift #6: Wildcard DNS BLOCK restricted to Qtype="AAAA" -> ABORT.
+	ec2Clean6, dnsQtype := cleanFixtures()
+	dnsQtype.rules = []r53types.FirewallRule{
+		{
+			Priority:             aws.Int32(100),
+			Action:               r53types.ActionBlock,
+			BlockResponse:        r53types.BlockResponseNxdomain,
+			FirewallDomainListId: aws.String("rslvr-fdl-1"),
+			Qtype:                aws.String("AAAA"),
+		},
+	}
+	if _, err := VerifyRehearsalVPC(ctx, ec2Clean6, dnsQtype, "vpc-reh", "sg-reh"); err == nil || !strings.Contains(err.Error(), "dns_firewall_wildcard_block") {
+		t.Fatalf("expected Qtype=AAAA-only wildcard block to fail pre-flight, got: %v", err)
+	}
+
+	// 8. Drift #7: Higher-priority ALLOW rule hiding on Page 2 of ListFirewallRules -> ABORT.
+	ec2Clean7, dnsPaged := cleanFixtures()
+	dnsPaged.pagedRules = [][]r53types.FirewallRule{
+		{{Priority: aws.Int32(100), Action: r53types.ActionBlock, BlockResponse: r53types.BlockResponseNxdomain, FirewallDomainListId: aws.String("rslvr-fdl-1")}},
+		{{Priority: aws.Int32(5), Action: r53types.ActionAllow, FirewallDomainListId: aws.String("rslvr-fdl-allow")}},
+	}
+	if _, err := VerifyRehearsalVPC(ctx, ec2Clean7, dnsPaged, "vpc-reh", "sg-reh"); err == nil || !strings.Contains(err.Error(), "higher-priority ALLOW") {
+		t.Fatalf("expected paginated Page-2 higher-priority ALLOW rule to fail pre-flight, got: %v", err)
 	}
 }

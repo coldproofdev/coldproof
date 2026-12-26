@@ -69,13 +69,19 @@ func TestParsePrecheckLog_RealRDSVerboseInternalLogIgnoresExecutingQueries(t *te
 	// Verbatim lines observed in live AWS RDS error/pg_upgrade_internal.log + error/tables_using_reg.txt:
 	rdsVerboseFixture := `
 Checking for prepared transactions                            executing: SELECT * FROM pg_catalog.pg_prepared_xacts
-executing: WITH RECURSIVE oids AS ( SELECT 'pg_catalog.regproc'::pg_catalog.regtype AS oid ) SELECT * FROM oids
+executing: WITH RECURSIVE oids AS (
+	SELECT 'pg_catalog.regproc'::pg_catalog.regtype AS oid
+	UNION ALL SELECT oid FROM pg_catalog.pg_type
+)
+SELECT n.nspname, c.relname, a.attname FROM pg_catalog.pg_class c
 failed check: Checking for reg* data types in user tables
 Your installation contains one of the reg* data types in user tables.
 /rdsdbdata/upgrade/db/pg_upgrade_output.d/20261226T033144.717/tables_using_reg.txt
 In database: db_'secret_canary_99481'
 In database: plain_tenant_alpha_db
+In database: multiword tenant secret omega
 In database: "quoted_tenant_beta_db"
+  public.unquoted_secret_tbl.bad_oid_col
   relname: "public.reg_blocker", attname: "bad_oid"
 `
 	findings := ParsePrecheckLog(rdsVerboseFixture)
@@ -83,7 +89,16 @@ In database: "quoted_tenant_beta_db"
 		if f.Category == CategoryPreparedTransactions {
 			t.Fatalf("verbose 'executing: SELECT * FROM pg_catalog.pg_prepared_xacts' falsely triggered PREPARED_TRANSACTIONS: %+v", f)
 		}
-		for _, leaked := range []string{"secret_canary_99481", "plain_tenant_alpha_db", "quoted_tenant_beta_db", "public.reg_blocker"} {
+		for _, leaked := range []string{
+			"secret_canary_99481",
+			"plain_tenant_alpha_db",
+			"multiword",
+			"omega",
+			"quoted_tenant_beta_db",
+			"unquoted_secret_tbl",
+			"bad_oid_col",
+			"public.reg_blocker",
+		} {
 			if strings.Contains(f.RedactedDetail, leaked) {
 				t.Fatalf("identifier %q leaked in RedactedDetail: %+v", leaked, f)
 			}

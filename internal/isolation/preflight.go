@@ -56,17 +56,28 @@ func VerifyRehearsalVPC(ctx context.Context, ec2Client EC2API, dnsClient DNSFire
 		}
 	}
 
-	// 1. Security Group rules: 0 inbound, only loopback 127.0.0.1/32 (or 0) outbound.
-	sgOut, err := ec2Client.DescribeSecurityGroupRules(ctx, &ec2.DescribeSecurityGroupRulesInput{
-		Filters: []ec2types.Filter{
-			{Name: aws.String("group-id"), Values: []string{securityGroupID}},
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("describe security group rules: %w", err)
+	// 1. Security Group rules (paginated): 0 inbound, only recognized IPv4/IPv6 loopback outbound.
+	var allSGRules []ec2types.SecurityGroupRule
+	var sgNextToken *string
+	for {
+		sgOut, err := ec2Client.DescribeSecurityGroupRules(ctx, &ec2.DescribeSecurityGroupRulesInput{
+			Filters: []ec2types.Filter{
+				{Name: aws.String("group-id"), Values: []string{securityGroupID}},
+			},
+			NextToken: sgNextToken,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("describe security group rules: %w", err)
+		}
+		allSGRules = append(allSGRules, sgOut.SecurityGroupRules...)
+		if sgOut.NextToken == nil || *sgOut.NextToken == "" {
+			break
+		}
+		sgNextToken = sgOut.NextToken
 	}
+
 	var badRules []string
-	for _, r := range sgOut.SecurityGroupRules {
+	for _, r := range allSGRules {
 		if !aws.ToBool(r.IsEgress) {
 			badRules = append(badRules, fmt.Sprintf("inbound rule %s present", aws.ToString(r.SecurityGroupRuleId)))
 			continue
@@ -78,8 +89,10 @@ func VerifyRehearsalVPC(ctx context.Context, ec2Client EC2API, dnsClient DNSFire
 			refSG = aws.ToString(r.ReferencedGroupInfo.GroupId)
 		}
 		pl := aws.ToString(r.PrefixListId)
-		if cidr4 != "127.0.0.1/32" || cidr6 != "" || refSG != "" || pl != "" {
-			badRules = append(badRules, fmt.Sprintf("non-loopback egress rule %s (cidr4=%q cidr6=%q refSG=%q)", aws.ToString(r.SecurityGroupRuleId), cidr4, cidr6, refSG))
+		isIPv4Loop := cidr4 == "127.0.0.1/32" && cidr6 == "" && refSG == "" && pl == ""
+		isIPv6Loop := cidr6 == "::1/128" && cidr4 == "" && refSG == "" && pl == ""
+		if !isIPv4Loop && !isIPv6Loop {
+			badRules = append(badRules, fmt.Sprintf("non-loopback egress rule %s (cidr4=%q cidr6=%q refSG=%q prefixList=%q)", aws.ToString(r.SecurityGroupRuleId), cidr4, cidr6, refSG, pl))
 		}
 	}
 	if len(badRules) == 0 {
@@ -192,14 +205,23 @@ func VerifyRehearsalVPC(ctx context.Context, ec2Client EC2API, dnsClient DNSFire
 	failOpenDisabled := fwCfg.FirewallConfig != nil && fwCfg.FirewallConfig.FirewallFailOpen == r53types.FirewallFailOpenStatusDisabled
 	record("dns_firewall_fail_closed", failOpenDisabled, fmt.Sprintf("FirewallFailOpen=%v", fwCfg.FirewallConfig.FirewallFailOpen))
 
-	assocOut, err := dnsClient.ListFirewallRuleGroupAssociations(ctx, &route53resolver.ListFirewallRuleGroupAssociationsInput{
-		VpcId: aws.String(vpcID),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list DNS firewall associations: %w", err)
+	var assocs []r53types.FirewallRuleGroupAssociation
+	var assocToken *string
+	for {
+		assocOut, err := dnsClient.ListFirewallRuleGroupAssociations(ctx, &route53resolver.ListFirewallRuleGroupAssociationsInput{
+			VpcId:     aws.String(vpcID),
+			NextToken: assocToken,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list DNS firewall associations: %w", err)
+		}
+		assocs = append(assocs, assocOut.FirewallRuleGroupAssociations...)
+		if assocOut.NextToken == nil || *assocOut.NextToken == "" {
+			break
+		}
+		assocToken = assocOut.NextToken
 	}
 
-	assocs := append([]r53types.FirewallRuleGroupAssociation(nil), assocOut.FirewallRuleGroupAssociations...)
 	sort.Slice(assocs, func(i, j int) bool {
 		return aws.ToInt32(assocs[i].Priority) < aws.ToInt32(assocs[j].Priority)
 	})
@@ -210,13 +232,28 @@ func VerifyRehearsalVPC(ctx context.Context, ec2Client EC2API, dnsClient DNSFire
 		if assoc.Status != r53types.FirewallRuleGroupAssociationStatusComplete {
 			continue
 		}
-		rulesOut, rErr := dnsClient.ListFirewallRules(ctx, &route53resolver.ListFirewallRulesInput{
-			FirewallRuleGroupId: assoc.FirewallRuleGroupId,
-		})
-		if rErr != nil {
+		var rules []r53types.FirewallRule
+		var ruleToken *string
+		ruleErr := false
+		for {
+			rulesOut, rErr := dnsClient.ListFirewallRules(ctx, &route53resolver.ListFirewallRulesInput{
+				FirewallRuleGroupId: assoc.FirewallRuleGroupId,
+				NextToken:           ruleToken,
+			})
+			if rErr != nil {
+				ruleErr = true
+				break
+			}
+			rules = append(rules, rulesOut.FirewallRules...)
+			if rulesOut.NextToken == nil || *rulesOut.NextToken == "" {
+				break
+			}
+			ruleToken = rulesOut.NextToken
+		}
+		if ruleErr {
 			continue
 		}
-		rules := append([]r53types.FirewallRule(nil), rulesOut.FirewallRules...)
+
 		sort.Slice(rules, func(i, j int) bool {
 			return aws.ToInt32(rules[i].Priority) < aws.ToInt32(rules[j].Priority)
 		})
@@ -226,21 +263,33 @@ func VerifyRehearsalVPC(ctx context.Context, ec2Client EC2API, dnsClient DNSFire
 				precedingBypass = fmt.Sprintf("higher-priority %s rule (priority=%d) precedes wildcard BLOCK", rule.Action, aws.ToInt32(rule.Priority))
 				break
 			}
+			// A rule restricted to a single DNS query type (e.g. Qtype="AAAA") leaves A/TXT/CNAME queries unblocked.
+			if aws.ToString(rule.Qtype) != "" {
+				continue
+			}
 			if rule.BlockResponse != r53types.BlockResponseNxdomain || rule.FirewallDomainListId == nil {
 				continue
 			}
-			domOut, dErr := dnsClient.ListFirewallDomains(ctx, &route53resolver.ListFirewallDomainsInput{
-				FirewallDomainListId: rule.FirewallDomainListId,
-			})
-			if dErr != nil {
-				continue
-			}
-			for _, dom := range domOut.Domains {
-				trimmed := strings.TrimSpace(dom)
-				if trimmed == "*" || trimmed == "*." {
-					wildcardBlocked = true
+			var domToken *string
+			for {
+				domOut, dErr := dnsClient.ListFirewallDomains(ctx, &route53resolver.ListFirewallDomainsInput{
+					FirewallDomainListId: rule.FirewallDomainListId,
+					NextToken:            domToken,
+				})
+				if dErr != nil {
 					break
 				}
+				for _, dom := range domOut.Domains {
+					trimmed := strings.TrimSpace(dom)
+					if trimmed == "*" || trimmed == "*." {
+						wildcardBlocked = true
+						break
+					}
+				}
+				if wildcardBlocked || domOut.NextToken == nil || *domOut.NextToken == "" {
+					break
+				}
+				domToken = domOut.NextToken
 			}
 			if wildcardBlocked {
 				break

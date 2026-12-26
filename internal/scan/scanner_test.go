@@ -444,3 +444,136 @@ func TestScanner_PG12Year3StepUpForecast_And_FailureOriginSeparation(t *testing.
 		t.Errorf("'Manual major upgrade failed' must be EXTENDED_SUPPORT_UPGRADE_FAILED with origin=manual, got state=%s origin=%q", got.State, got.RecentUpgradeFailureOrigin)
 	}
 }
+
+func TestScanner_FollowUpRegressions_PendingMinor_EventEdgeCases_And_FallbackWarnings(t *testing.T) {
+	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+
+	pg13StdEnd := time.Date(2026, 2, 28, 23, 59, 59, 0, time.UTC)
+	pg13ExtStart := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	pg13ExtEnd := time.Date(2029, 2, 28, 23, 59, 59, 0, time.UTC)
+
+	pg15StdEnd := time.Date(2028, 2, 29, 23, 59, 59, 0, time.UTC) // ~431 days after 2026-12-26
+	pg15ExtStart := time.Date(2028, 3, 1, 0, 0, 0, 0, time.UTC)
+	pg15ExtEnd := time.Date(2031, 2, 28, 23, 59, 59, 0, time.UTC)
+
+	rdsMock := &fakeRDS{
+		majors: []rdstypes.DBMajorEngineVersion{
+			{
+				Engine:             aws.String("postgres"),
+				MajorEngineVersion: aws.String("13"),
+				SupportedEngineLifecycles: []rdstypes.SupportedEngineLifecycle{
+					{LifecycleSupportName: "open-source-rds-standard-support", LifecycleSupportEndDate: &pg13StdEnd},
+					{LifecycleSupportName: "open-source-rds-extended-support", LifecycleSupportStartDate: &pg13ExtStart, LifecycleSupportEndDate: &pg13ExtEnd},
+				},
+			},
+			{
+				Engine:             aws.String("postgres"),
+				MajorEngineVersion: aws.String("15"),
+				SupportedEngineLifecycles: []rdstypes.SupportedEngineLifecycle{
+					{LifecycleSupportName: "open-source-rds-standard-support", LifecycleSupportEndDate: &pg15StdEnd},
+					{LifecycleSupportName: "open-source-rds-extended-support", LifecycleSupportStartDate: &pg15ExtStart, LifecycleSupportEndDate: &pg15ExtEnd},
+				},
+			},
+		},
+		instances: []rdstypes.DBInstance{
+			// 1. Opted-out PG15.15 with minor PG15.16 pending, 431 days before EOL -> MUST NOT be P0-CRITICAL or ForcedUpgradeRisk!
+			{
+				DBInstanceIdentifier:   aws.String("pg15-minor-pending"),
+				Engine:                 aws.String("postgres"),
+				EngineVersion:          aws.String("15.15"),
+				DBInstanceClass:        aws.String("db.t4g.micro"),
+				EngineLifecycleSupport: aws.String(LifecycleExtendedDisabled),
+				PendingModifiedValues:  &rdstypes.PendingModifiedValues{EngineVersion: aws.String("15.16")},
+			},
+			// 2. Opted-out PG15.15 with queued manual major PG16.8 pending, 431 days before EOL -> STANDARD_SUPPORT (queued major), NOT forced AWS auto-upgrade!
+			{
+				DBInstanceIdentifier:   aws.String("pg15-manual-major-queued"),
+				Engine:                 aws.String("postgres"),
+				EngineVersion:          aws.String("15.15"),
+				DBInstanceClass:        aws.String("db.t4g.micro"),
+				EngineLifecycleSupport: aws.String(LifecycleExtendedDisabled),
+				PendingModifiedValues:  &rdstypes.PendingModifiedValues{EngineVersion: aws.String("16.8")},
+			},
+			// 3. Post-EOL PG13 with "Automatic minor version upgrade failed" -> MUST NOT become FAILED_AUTO_UPGRADE!
+			{
+				DBInstanceIdentifier:   aws.String("pg13-minor-fail"),
+				Engine:                 aws.String("postgres"),
+				EngineVersion:          aws.String("13.18"),
+				DBInstanceClass:        aws.String("db.t4g.micro"),
+				EngineLifecycleSupport: aws.String(LifecycleExtendedEnabled),
+			},
+			// 4. Post-EOL PG13 with "Major upgrade failed with 10 errors" -> MUST match failure (unknown origin), NOT be skipped by "0 error" substring!
+			{
+				DBInstanceIdentifier:   aws.String("pg13-ten-errors"),
+				Engine:                 aws.String("postgres"),
+				EngineVersion:          aws.String("13.18"),
+				DBInstanceClass:        aws.String("db.t4g.micro"),
+				EngineLifecycleSupport: aws.String(LifecycleExtendedEnabled),
+			},
+			// 5. Post-EOL PG13 with "Automatic major upgrade failed and rollback completed successfully" -> MUST become FAILED_AUTO_UPGRADE!
+			{
+				DBInstanceIdentifier:   aws.String("pg13-auto-rollback-ok"),
+				Engine:                 aws.String("postgres"),
+				EngineVersion:          aws.String("13.18"),
+				DBInstanceClass:        aws.String("db.t4g.micro"),
+				EngineLifecycleSupport: aws.String(LifecycleExtendedEnabled),
+			},
+		},
+		events: []rdstypes.Event{
+			{
+				SourceIdentifier: aws.String("pg13-minor-fail"),
+				SourceType:       rdstypes.SourceTypeDbInstance,
+				Message:          aws.String("Automatic minor version upgrade failed"),
+			},
+			{
+				SourceIdentifier: aws.String("pg13-ten-errors"),
+				SourceType:       rdstypes.SourceTypeDbInstance,
+				Message:          aws.String("Major upgrade failed with 10 errors"),
+			},
+			{
+				SourceIdentifier: aws.String("pg13-auto-rollback-ok"),
+				SourceType:       rdstypes.SourceTypeDbInstance,
+				Message:          aws.String("Automatic major upgrade failed and rollback completed successfully"),
+			},
+		},
+	}
+
+	scanner := NewScanner(rateAdapter{}) // returns baseline_fallback rates
+	scanner.Now = func() time.Time { return now }
+
+	rep, err := scanner.Scan(context.Background(), []RegionClients{{Region: "eu-west-1", RDS: rdsMock}})
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+
+	if rep.ForcedUpgradeRiskCount != 0 {
+		t.Errorf("expected ForcedUpgradeRiskCount=0 for PG15 431 days before EOL, got %d", rep.ForcedUpgradeRiskCount)
+	}
+	if rep.FailedAutoUpgradeCount != 1 || rep.RecentUpgradeFailureCount != 2 {
+		t.Errorf("expected FailedAutoUpgradeCount=1 (pg13-auto-rollback-ok) and RecentUpgradeFailureCount=2 (+pg13-ten-errors), got auto=%d recent=%d", rep.FailedAutoUpgradeCount, rep.RecentUpgradeFailureCount)
+	}
+	if len(rep.Warnings) == 0 {
+		t.Errorf("expected non-empty fallback pricing warning when baseline_fallback rates are used for eu-west-1")
+	}
+
+	byID := make(map[string]TargetFinding)
+	for _, f := range rep.Findings {
+		byID[f.Identifier] = f
+	}
+
+	if got := byID["pg15-minor-pending"]; got.State != StateStandardSupport || got.PriorityTier != PriorityP3Low {
+		t.Errorf("PG15.15 with minor 15.16 pending 431d before EOL must be STANDARD_SUPPORT/P3-LOW, got %s/%s", got.State, got.PriorityTier)
+	}
+	if got := byID["pg15-manual-major-queued"]; got.State != StateStandardSupport || got.PriorityTier != PriorityP3Low {
+		t.Errorf("PG15.15 with manual major 16.8 queued 431d before EOL must be STANDARD_SUPPORT/P3-LOW (not forced auto-upgrade), got %s/%s", got.State, got.PriorityTier)
+	}
+	if got := byID["pg13-minor-fail"]; got.State != StateEnabledActiveSurcharge || got.RecentFailedUpgradeEvt != "" {
+		t.Errorf("'Automatic minor version upgrade failed' falsely treated as major upgrade failure: %+v", got)
+	}
+	if got := byID["pg13-ten-errors"]; got.State != StateExtendedUpgradeFailed || got.RecentUpgradeFailureOrigin != "unknown" {
+		t.Errorf("'Major upgrade failed with 10 errors' missed or misclassified: state=%s origin=%q", got.State, got.RecentUpgradeFailureOrigin)
+	}
+	if got := byID["pg13-auto-rollback-ok"]; got.State != StateFailedAutoUpgrade || got.RecentUpgradeFailureOrigin != "automatic" {
+		t.Errorf("'Automatic major upgrade failed and rollback completed successfully' missed: state=%s origin=%q", got.State, got.RecentUpgradeFailureOrigin)
+	}
+}

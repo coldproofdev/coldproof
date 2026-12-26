@@ -7,6 +7,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/coldproofdev/coldproof/internal/pricing"
 	"github.com/coldproofdev/coldproof/internal/scan"
 )
 
@@ -27,18 +28,28 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 
 	fmt.Fprintf(w, "1. COST & OPERATIONAL RISK SUMMARY\n")
 	fmt.Fprintf(w, "   Active Extended Support burn:       $%.2f / month ($%.2f / year)\n", rep.ActiveMonthlyBurnUSD, rep.ActiveAnnualBurnUSD)
-	fmt.Fprintf(w, "   Additional burn starting <=90 days: +$%.2f / month (new enrollments & Year-3 2x step-ups)\n", rep.Upcoming90dMonthlyUSD)
-	fmt.Fprintf(w, "   Forced AWS auto-upgrade exposure:   %d database(s) (Extended Support disabled)\n", rep.ForcedUpgradeRiskCount)
-	fmt.Fprintf(w, "   Failed automatic upgrade rollbacks: %d database(s) (%d total recent upgrade failures)\n\n", rep.FailedAutoUpgradeCount, rep.RecentUpgradeFailureCount)
+	fmt.Fprintf(w, "   Additional burn starting <=90 days: +$%.2f / month (new enrollments & Year-3 step-ups)\n", rep.Upcoming90dMonthlyUSD)
+	fmt.Fprintf(w, "   Forced AWS auto-upgrade exposure:   %d database(s) (Extended Support disabled, <=180d or past EOL)\n", rep.ForcedUpgradeRiskCount)
+	fmt.Fprintf(w, "   Failed automatic upgrade rollbacks: %d database(s) (%d total recent major upgrade failures)\n\n", rep.FailedAutoUpgradeCount, rep.RecentUpgradeFailureCount)
 
 	if len(rep.Findings) == 0 {
 		fmt.Fprintln(w, "No RDS PostgreSQL or Aurora PostgreSQL resources found in scanned regions.")
 		return nil
 	}
 
+	usedFallback := false
+	usedLiveAPI := false
+	for _, f := range rep.Findings {
+		if f.RateSource == pricing.SourcePriceListAPI {
+			usedLiveAPI = true
+		} else {
+			usedFallback = true
+		}
+	}
+
 	fmt.Fprintf(w, "2. PRIORITIZED UPGRADE ORDER & TARGETS\n")
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "RANK\tPRIORITY\tREGION\tIDENTIFIER\tENGINE\tSTATE\tACTIVE/MO\tPROJ YR1-2/MO\tCUSTOM PG\tTARGETS")
+	fmt.Fprintln(tw, "RANK\tPRIORITY\tREGION\tIDENTIFIER\tENGINE\tSTATE\tACTIVE/MO\tPROJ YR1-2/MO\tRATE SRC\tCUSTOM PG\tTARGETS")
 	for _, f := range rep.Findings {
 		targets := "unknown"
 		if f.TargetEligibilityKnown {
@@ -56,9 +67,15 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 		if f.ExposureCondition == "conditional_if_auto_upgrade_fails" {
 			projLabel += "*"
 		}
+		rateSrcLabel := "price-list"
+		if f.RateSource == pricing.SourceBaselineFallback {
+			rateSrcLabel = "us-fallback"
+		} else if f.RateSource != pricing.SourcePriceListAPI {
+			rateSrcLabel = "partial-fallback"
+		}
 		fmt.Fprintf(
 			tw,
-			"#%d\t%s\t%s\t%s\t%s %s\t%s\t$%.2f\t%s\t%s\t%s\n",
+			"#%d\t%s\t%s\t%s\t%s %s\t%s\t$%.2f\t%s\t%s\t%s\t%s\n",
 			f.PriorityRank,
 			f.PriorityTier,
 			f.Region,
@@ -68,6 +85,7 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 			f.State,
 			f.ActiveMonthlyUSD,
 			projLabel,
+			rateSrcLabel,
 			customPG,
 			targets,
 		)
@@ -77,7 +95,14 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 	}
 
 	fmt.Fprintln(w, "\nNotes:")
-	fmt.Fprintln(w, "  - Costs are estimates derived from AWS Price List rates (Multi-AZ standbys & per-instance Aurora Serverless v2 ACUs included).")
+	switch {
+	case usedFallback && !usedLiveAPI:
+		fmt.Fprintln(w, "  - Costs use documented US baseline Extended Support fallback rates (us-fallback); regional AWS Price List rates may differ.")
+	case usedFallback && usedLiveAPI:
+		fmt.Fprintln(w, "  - Costs mix live AWS Price List rates (price-list) and documented US baseline fallback rates (us-fallback / partial-fallback).")
+	default:
+		fmt.Fprintln(w, "  - Costs are estimates derived from live AWS Price List rates (Multi-AZ standbys & per-instance Aurora Serverless v2 ACUs included).")
+	}
 	fmt.Fprintln(w, "  - * indicates conditional exposure on opted-out databases (charged only if AWS automatic upgrade fails and rolls back into Extended Support).")
 	fmt.Fprintln(w, "  - Databases with FAILED_AUTO_UPGRADE or Extended Support disabled near EOL require immediate rehearsal before AWS maintenance windows.")
 
