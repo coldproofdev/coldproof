@@ -68,14 +68,24 @@ func (s *Scanner) Scan(ctx context.Context, regions []RegionClients) (*Report, e
 	rep := &Report{
 		GeneratedAt:    now,
 		RegionsScanned: make([]string, 0, len(regions)),
+		RegionCoverage: make([]RegionCoverage, 0, len(regions)),
 	}
 
+	seenRegions := make(map[string]bool, len(regions))
 	for _, rc := range regions {
+		normReg := strings.ToLower(strings.TrimSpace(rc.Region))
+		if normReg == "" || seenRegions[normReg] {
+			continue
+		}
+		seenRegions[normReg] = true
+		rc.Region = normReg
+
 		rep.RegionsScanned = append(rep.RegionsScanned, rc.Region)
-		findings, warnings, err := s.scanRegion(ctx, now, rc)
+		findings, cov, warnings, err := s.scanRegion(ctx, now, rc)
 		if err != nil {
 			return nil, fmt.Errorf("scan region %s: %w", rc.Region, err)
 		}
+		rep.RegionCoverage = append(rep.RegionCoverage, cov)
 		rep.Warnings = append(rep.Warnings, warnings...)
 		rep.Findings = append(rep.Findings, findings...)
 	}
@@ -84,22 +94,32 @@ func (s *Scanner) Scan(ctx context.Context, regions []RegionClients) (*Report, e
 	return rep, nil
 }
 
-func (s *Scanner) scanRegion(ctx context.Context, now time.Time, rc RegionClients) ([]TargetFinding, []string, error) {
+func (s *Scanner) scanRegion(ctx context.Context, now time.Time, rc RegionClients) ([]TargetFinding, RegionCoverage, []string, error) {
 	var warnings []string
 
-	lifecycles, lcWarn := fetchMajorLifecycles(ctx, rc.RDS)
+	lifecycles, lcCov, lcWarn := fetchMajorLifecycles(ctx, rc.Region, rc.RDS)
 	warnings = append(warnings, lcWarn...)
 
-	upgradeTargets := fetchExactUpgradeTargets(ctx, rc.RDS)
-	failedUpgradeEvents := fetchFailedUpgradeEvents(ctx, now, rc.RDS)
+	upgradeTargets, evCov, evWarn := fetchExactUpgradeTargets(ctx, rc.Region, rc.RDS)
+	warnings = append(warnings, evWarn...)
+
+	failedUpgradeEvents, evtCov, evtWarn := fetchFailedUpgradeEvents(ctx, rc.Region, now, rc.RDS)
+	warnings = append(warnings, evtWarn...)
+
+	cov := RegionCoverage{
+		Region:         rc.Region,
+		Events:         evtCov,
+		Lifecycles:     lcCov,
+		EngineVersions: evCov,
+	}
 
 	clusters, err := listAllClusters(ctx, rc.RDS)
 	if err != nil {
-		return nil, warnings, err
+		return nil, cov, warnings, err
 	}
 	instances, err := listAllInstances(ctx, rc.RDS)
 	if err != nil {
-		return nil, warnings, err
+		return nil, cov, warnings, err
 	}
 
 	instancesByCluster := make(map[string][]rdstypes.DBInstance)
@@ -135,7 +155,7 @@ func (s *Scanner) scanRegion(ctx context.Context, now time.Time, rc RegionClient
 		findings = append(findings, f)
 	}
 
-	return findings, warnings, nil
+	return findings, cov, warnings, nil
 }
 
 func (s *Scanner) evaluateStandaloneInstance(
@@ -199,6 +219,9 @@ func (s *Scanner) evaluateStandaloneInstance(
 	state, summary, activeMonthly, upcomingDelta, exposureCond := classifyStateAndCost(
 		now, major, lcSetting, lc, pendingVer, failEv, yr12Monthly, yr3Monthly,
 	)
+	if state == StateLifecycleUnknown {
+		warnings = append(warnings, fmt.Sprintf("%s/%s (%s %s): lifecycle dates unknown; excluded from active Extended Support totals (report totals marked incomplete)", rc.Region, id, eng, ver))
+	}
 	targets, targetsKnown := lookupExactUpgradeTargets(upgradeTargets, eng, ver)
 
 	return TargetFinding{
@@ -332,6 +355,9 @@ func (s *Scanner) evaluateCluster(
 	state, summary, activeMonthly, upcomingDelta, exposureCond := classifyStateAndCost(
 		now, major, lcSetting, lc, pendingVer, failEv, yr12Monthly, yr3Monthly,
 	)
+	if state == StateLifecycleUnknown {
+		warnings = append(warnings, fmt.Sprintf("%s/%s (%s %s): lifecycle dates unknown; excluded from active Extended Support totals (report totals marked incomplete)", rc.Region, id, eng, ver))
+	}
 	targets, targetsKnown := lookupExactUpgradeTargets(upgradeTargets, eng, ver)
 
 	kind := "aurora-cluster"
@@ -452,7 +478,15 @@ func classifyStateAndCost(
 	yr12Monthly float64,
 	yr3Monthly float64,
 ) (state LifecycleState, summary string, activeMonthly float64, upcoming90dDelta float64, exposureCondition string) {
-	inExtended := lc.StandardSupportEndDate != nil && !now.Before(*lc.StandardSupportEndDate)
+	if lc.StandardSupportEndDate == nil {
+		return StateLifecycleUnknown,
+			"Lifecycle support dates unavailable (DescribeDBMajorEngineVersions unavailable/incomplete and major version absent from fallback calendar); Extended Support totals incomplete",
+			0,
+			0,
+			"unknown_lifecycle"
+	}
+
+	inExtended := !now.Before(*lc.StandardSupportEndDate)
 	inYear3 := lc.Year3StartDate != nil && !now.Before(*lc.Year3StartDate)
 	daysUntilEOL := computeDaysUntil(now, lc.StandardSupportEndDate)
 	daysUntilYr3 := computeDaysUntil(now, lc.Year3StartDate)
@@ -587,6 +621,10 @@ func rankAndSummarize(rep *Report) {
 		rep.ActiveMonthlyBurnUSD = roundCents(rep.ActiveMonthlyBurnUSD + f.ActiveMonthlyUSD)
 		rep.ActiveAnnualBurnUSD = roundCents(rep.ActiveAnnualBurnUSD + f.ActiveAnnualUSD)
 		rep.Upcoming90dMonthlyUSD = roundCents(rep.Upcoming90dMonthlyUSD + f.Upcoming90dDeltaMonthlyUSD)
+		if f.State == StateLifecycleUnknown {
+			rep.UnknownLifecycleCount++
+			rep.IncompleteTotals = true
+		}
 		if f.State == StateDisabledApproachingEOL || f.State == StateDisabledUpgradePending {
 			rep.ForcedUpgradeRiskCount++
 		}
@@ -633,6 +671,9 @@ func scoreDatabasePriority(f *TargetFinding) {
 		urgencyBonus := math.Max(0, float64(180-f.DaysUntilStandardEOL)*15)
 		score += 2500 + urgencyBonus + f.ProjectedYr12MonthlyUSD
 		reasons = append(reasons, fmt.Sprintf("surcharge of $%.2f/mo starts in %d days", f.ProjectedYr12MonthlyUSD, f.DaysUntilStandardEOL))
+	case StateLifecycleUnknown:
+		score += 2200 + f.ProjectedYr12MonthlyUSD
+		reasons = append(reasons, "lifecycle support dates unknown; manual version verification required")
 	default:
 		score += math.Max(0, 100-float64(f.DaysUntilStandardEOL)/10)
 		reasons = append(reasons, "currently in standard support")
@@ -664,7 +705,7 @@ func scoreDatabasePriority(f *TargetFinding) {
 	case f.State == StateEnabledActiveSurcharge ||
 		(f.State == StateEnabledApproachingEOL && f.DaysUntilStandardEOL <= 90):
 		f.PriorityTier = PriorityP1High
-	case f.State == StateEnabledApproachingEOL || f.State == StateDisabledApproachingEOL:
+	case f.State == StateEnabledApproachingEOL || f.State == StateDisabledApproachingEOL || f.State == StateLifecycleUnknown:
 		f.PriorityTier = PriorityP2Medium
 	default:
 		f.PriorityTier = PriorityP3Low
@@ -674,36 +715,55 @@ func scoreDatabasePriority(f *TargetFinding) {
 	f.PriorityReasons = reasons
 }
 
-func fetchMajorLifecycles(ctx context.Context, client RDSAPI) (map[string]MajorLifecycle, []string) {
+func fetchMajorLifecycles(ctx context.Context, region string, client RDSAPI) (map[string]MajorLifecycle, string, []string) {
 	result := defaultPostgresLifecycles()
 	var warnings []string
 
-	for _, eng := range []string{"postgres", "aurora-postgresql"} {
+	engines := []string{"postgres", "aurora-postgresql"}
+	failedFirstPage := 0
+	partialFallback := false
+
+	for _, eng := range engines {
 		var marker *string
+		page := 0
 		for {
 			out, err := client.DescribeDBMajorEngineVersions(ctx, &rds.DescribeDBMajorEngineVersionsInput{
 				Engine: aws.String(eng),
 				Marker: marker,
 			})
 			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("DescribeDBMajorEngineVersions(%s) failed (%v); using documented AWS release calendar fallback", eng, err))
+				if page == 0 {
+					failedFirstPage++
+					warnings = append(warnings, fmt.Sprintf("%s: DescribeDBMajorEngineVersions(%s) failed (%v); using documented AWS release calendar fallback", region, eng, err))
+				} else {
+					partialFallback = true
+					warnings = append(warnings, fmt.Sprintf("%s: DescribeDBMajorEngineVersions(%s) pagination interrupted after %d page(s) (%v); remaining versions use documented AWS release calendar fallback", region, eng, page, err))
+				}
 				break
 			}
+			page++
 			for _, mv := range out.DBMajorEngineVersions {
 				maj := aws.ToString(mv.MajorEngineVersion)
 				if maj == "" {
 					continue
 				}
-				entry := MajorLifecycle{
-					Engine:       eng,
-					MajorVersion: maj,
+				key := eng + ":" + maj
+				entry, hadFallback := result[key]
+				if !hadFallback {
+					entry = MajorLifecycle{
+						Engine:       eng,
+						MajorVersion: maj,
+					}
 				}
+				sawStd := false
+				sawExtStart := false
 				for _, lc := range mv.SupportedEngineLifecycles {
 					switch string(lc.LifecycleSupportName) {
 					case "open-source-rds-standard-support":
 						if lc.LifecycleSupportEndDate != nil {
 							t := lc.LifecycleSupportEndDate.UTC()
 							entry.StandardSupportEndDate = &t
+							sawStd = true
 						}
 					case "open-source-rds-extended-support":
 						if lc.LifecycleSupportStartDate != nil {
@@ -711,6 +771,7 @@ func fetchMajorLifecycles(ctx context.Context, client RDSAPI) (map[string]MajorL
 							entry.ExtendedSupportStartDate = &t
 							yr3 := t.AddDate(2, 0, 0)
 							entry.Year3StartDate = &yr3
+							sawExtStart = true
 						}
 						if lc.LifecycleSupportEndDate != nil {
 							t := lc.LifecycleSupportEndDate.UTC()
@@ -718,7 +779,17 @@ func fetchMajorLifecycles(ctx context.Context, client RDSAPI) (map[string]MajorL
 						}
 					}
 				}
-				result[eng+":"+maj] = entry
+				if entry.StandardSupportEndDate != nil && entry.Year3StartDate == nil {
+					extStart := entry.StandardSupportEndDate.Add(time.Second).UTC()
+					entry.ExtendedSupportStartDate = &extStart
+					yr3 := extStart.AddDate(2, 0, 0)
+					entry.Year3StartDate = &yr3
+				}
+				if (!sawStd || !sawExtStart) && hadFallback {
+					partialFallback = true
+					warnings = append(warnings, fmt.Sprintf("%s: DescribeDBMajorEngineVersions(%s %s) omitted lifecycle dates; preserved documented AWS release calendar fallback fields", region, eng, maj))
+				}
+				result[key] = entry
 			}
 			if out.Marker == nil || *out.Marker == "" {
 				break
@@ -726,7 +797,14 @@ func fetchMajorLifecycles(ctx context.Context, client RDSAPI) (map[string]MajorL
 			marker = out.Marker
 		}
 	}
-	return result, warnings
+
+	covStatus := "complete"
+	if failedFirstPage == len(engines) {
+		covStatus = "fallback"
+	} else if failedFirstPage > 0 || partialFallback {
+		covStatus = "partial_fallback"
+	}
+	return result, covStatus, warnings
 }
 
 func defaultPostgresLifecycles() map[string]MajorLifecycle {
@@ -747,30 +825,46 @@ func defaultPostgresLifecycles() map[string]MajorLifecycle {
 
 	m := make(map[string]MajorLifecycle)
 	for _, eng := range []string{"postgres", "aurora-postgresql"} {
+		m[eng+":11"] = mk(eng, "11", "2024-02-29T23:59:59Z", "2024-04-01T00:00:00Z", "2026-04-01T00:00:00Z", "2027-03-31T23:59:59Z")
 		m[eng+":12"] = mk(eng, "12", "2025-02-28T23:59:59Z", "2025-03-01T00:00:00Z", "2027-03-01T00:00:00Z", "2028-02-29T23:59:59Z")
 		m[eng+":13"] = mk(eng, "13", "2026-02-28T23:59:59Z", "2026-03-01T00:00:00Z", "2028-03-01T00:00:00Z", "2029-02-28T23:59:59Z")
 		m[eng+":14"] = mk(eng, "14", "2027-02-28T23:59:59Z", "2027-03-01T00:00:00Z", "2029-03-01T00:00:00Z", "2030-02-28T23:59:59Z")
 		m[eng+":15"] = mk(eng, "15", "2028-02-29T23:59:59Z", "2028-03-01T00:00:00Z", "2030-03-01T00:00:00Z", "2031-02-28T23:59:59Z")
 		m[eng+":16"] = mk(eng, "16", "2029-02-28T23:59:59Z", "2029-03-01T00:00:00Z", "2031-03-01T00:00:00Z", "2032-02-29T23:59:59Z")
 		m[eng+":17"] = mk(eng, "17", "2030-02-28T23:59:59Z", "2030-03-01T00:00:00Z", "2032-03-01T00:00:00Z", "2033-02-28T23:59:59Z")
+		m[eng+":18"] = mk(eng, "18", "2031-02-28T23:59:59Z", "2031-03-01T00:00:00Z", "2033-03-01T00:00:00Z", "2034-02-28T23:59:59Z")
 	}
 	return m
 }
 
 // fetchExactUpgradeTargets preserves exact source minor-version eligibility and selects
 // the highest numeric minor target per major version (never falling back across minors).
-func fetchExactUpgradeTargets(ctx context.Context, client RDSAPI) map[string][]string {
+func fetchExactUpgradeTargets(ctx context.Context, region string, client RDSAPI) (map[string][]string, string, []string) {
 	exactSets := make(map[string]map[string]bool)
-	for _, eng := range []string{"postgres", "aurora-postgresql"} {
+	var warnings []string
+	engines := []string{"postgres", "aurora-postgresql"}
+	failedFirstPage := 0
+	partialFailure := false
+
+	for _, eng := range engines {
 		var marker *string
+		page := 0
 		for {
 			out, err := client.DescribeDBEngineVersions(ctx, &rds.DescribeDBEngineVersionsInput{
 				Engine: aws.String(eng),
 				Marker: marker,
 			})
 			if err != nil {
+				if page == 0 {
+					failedFirstPage++
+					warnings = append(warnings, fmt.Sprintf("%s: DescribeDBEngineVersions(%s) failed (%v); valid upgrade target metadata unavailable", region, eng, err))
+				} else {
+					partialFailure = true
+					warnings = append(warnings, fmt.Sprintf("%s: DescribeDBEngineVersions(%s) pagination interrupted after %d page(s) (%v); valid upgrade target metadata is partial", region, eng, page, err))
+				}
 				break
 			}
+			page++
 			for _, ev := range out.DBEngineVersions {
 				exactVer := aws.ToString(ev.EngineVersion)
 				if exactVer == "" {
@@ -817,7 +911,14 @@ func fetchExactUpgradeTargets(ctx context.Context, client RDSAPI) map[string][]s
 		})
 		outMap[k] = dedup
 	}
-	return outMap
+
+	covStatus := "complete"
+	if failedFirstPage == len(engines) {
+		covStatus = "missing"
+	} else if failedFirstPage > 0 || partialFailure {
+		covStatus = "partial"
+	}
+	return outMap, covStatus, warnings
 }
 
 func lookupExactUpgradeTargets(m map[string][]string, engine, exactVer string) ([]string, bool) {
@@ -923,18 +1024,26 @@ func isUpgradeFailureMessage(msg string) bool {
 	return ok
 }
 
-func fetchFailedUpgradeEvents(ctx context.Context, now time.Time, client RDSAPI) map[string]upgradeFailureEvent {
+func fetchFailedUpgradeEvents(ctx context.Context, region string, now time.Time, client RDSAPI) (map[string]upgradeFailureEvent, string, []string) {
 	events := make(map[string]upgradeFailureEvent)
+	var warnings []string
 	start := now.Add(-14 * 24 * time.Hour)
 	var marker *string
+	page := 0
 	for {
 		out, err := client.DescribeEvents(ctx, &rds.DescribeEventsInput{
 			StartTime: &start,
 			Marker:    marker,
 		})
 		if err != nil {
-			break
+			if page == 0 {
+				warnings = append(warnings, fmt.Sprintf("%s: rds:DescribeEvents failed (%v); recent failed-upgrade event coverage is missing (rollback and failure counts may be understated)", region, err))
+				return events, "missing", warnings
+			}
+			warnings = append(warnings, fmt.Sprintf("%s: rds:DescribeEvents pagination interrupted after %d page(s) (%v); recent failed-upgrade event coverage is partial (rollback and failure counts may be understated)", region, page, err))
+			return events, "partial", warnings
 		}
+		page++
 		for _, ev := range out.Events {
 			msg := aws.ToString(ev.Message)
 			ok, origin := classifyUpgradeFailureEvent(msg)
@@ -958,7 +1067,7 @@ func fetchFailedUpgradeEvents(ctx context.Context, now time.Time, client RDSAPI)
 		}
 		marker = out.Marker
 	}
-	return events
+	return events, "complete", warnings
 }
 
 func fetchInstanceAverageACU(ctx context.Context, now time.Time, cw CloudWatchAPI, instanceID string, fallbackMinACU float64) (float64, string) {

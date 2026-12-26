@@ -58,10 +58,25 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 	ew.printf("Regions scanned: %s | Databases evaluated: %d\n\n", strings.Join(rep.RegionsScanned, ", "), rep.TotalTargets)
 
 	ew.printf("1. COST & OPERATIONAL RISK SUMMARY\n")
-	ew.printf("   Active Extended Support burn:       $%.2f / month ($%.2f / year)\n", rep.ActiveMonthlyBurnUSD, rep.ActiveAnnualBurnUSD)
-	ew.printf("   Additional burn starting <=90 days: +$%.2f / month (new enrollments & Year-3 step-ups)\n", rep.Upcoming90dMonthlyUSD)
+	burnNote := ""
+	if rep.IncompleteTotals {
+		burnNote = fmt.Sprintf(" [INCOMPLETE: %d database(s) have unknown lifecycle dates]", rep.UnknownLifecycleCount)
+	}
+	ew.printf("   Active Extended Support burn:       $%.2f / month ($%.2f / year)%s\n", rep.ActiveMonthlyBurnUSD, rep.ActiveAnnualBurnUSD, burnNote)
+	ew.printf("   Additional burn starting <=90 days: +$%.2f / month (new enrollments & Year-3 step-ups)%s\n", rep.Upcoming90dMonthlyUSD, burnNote)
 	ew.printf("   Forced AWS auto-upgrade exposure:   %d database(s) (Extended Support disabled, <=180d or past EOL)\n", rep.ForcedUpgradeRiskCount)
-	ew.printf("   Failed automatic upgrade rollbacks: %d database(s) (%d total recent major upgrade failures)\n\n", rep.FailedAutoUpgradeCount, rep.RecentUpgradeFailureCount)
+
+	var missingEvtRegions []string
+	for _, cov := range rep.RegionCoverage {
+		if cov.Events != "" && cov.Events != "complete" {
+			missingEvtRegions = append(missingEvtRegions, fmt.Sprintf("%s=%s", cov.Region, cov.Events))
+		}
+	}
+	evtNote := ""
+	if len(missingEvtRegions) > 0 {
+		evtNote = fmt.Sprintf(" [INCOMPLETE: event coverage %s]", strings.Join(missingEvtRegions, ", "))
+	}
+	ew.printf("   Failed automatic upgrade rollbacks: %d database(s) (%d total recent major upgrade failures)%s\n\n", rep.FailedAutoUpgradeCount, rep.RecentUpgradeFailureCount, evtNote)
 
 	if len(rep.Findings) == 0 {
 		ew.println("No RDS PostgreSQL or Aurora PostgreSQL resources found in scanned regions.")
@@ -138,7 +153,22 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 		ew.println("  - Costs are estimates derived from live AWS Price List rates (Multi-AZ standbys & per-instance Aurora Serverless v2 ACUs included).")
 	}
 	ew.println("  - * indicates conditional exposure on opted-out databases (charged only if AWS automatic upgrade fails and rolls back into Extended Support).")
-	ew.println("  - Databases with FAILED_AUTO_UPGRADE or Extended Support disabled near EOL require immediate rehearsal before AWS maintenance windows.")
+	ew.println("  - Databases with FAILED_AUTO_UPGRADE or Extended Support disabled near EOL should be tested on a snapshot copy before AWS maintenance windows.")
+
+	var degradedCov []scan.RegionCoverage
+	for _, cov := range rep.RegionCoverage {
+		if (cov.Events != "" && cov.Events != "complete") ||
+			(cov.Lifecycles != "" && cov.Lifecycles != "complete") ||
+			(cov.EngineVersions != "" && cov.EngineVersions != "complete") {
+			degradedCov = append(degradedCov, cov)
+		}
+	}
+	if len(degradedCov) > 0 {
+		ew.println("\nDegraded Metadata Coverage:")
+		for _, cov := range degradedCov {
+			ew.printf("  ! %s: events=%s, lifecycles=%s, engine_versions=%s\n", cov.Region, cov.Events, cov.Lifecycles, cov.EngineVersions)
+		}
+	}
 
 	if len(rep.Warnings) > 0 {
 		ew.println("\nWarnings:")

@@ -17,11 +17,11 @@ var (
 func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "coldproof",
-		Short: "Audit AWS RDS/Aurora PostgreSQL Extended Support exposure and rehearse major upgrades",
+		Short: "Read-only AWS RDS and Aurora PostgreSQL Extended Support cost and upgrade-risk auditor",
 		Long: `Coldproof scans AWS RDS PostgreSQL and Aurora PostgreSQL fleets to answer:
   1. How much delaying major-version upgrades costs (Extended Support & Multi-AZ/ACU math)
   2. Which databases to upgrade first (failed auto-upgrades, forced auto-upgrades, monthly burn)
-  3. Valid target versions and isolated upgrade rehearsal readiness`,
+  3. Exact per-minor valid major-version upgrade targets`,
 		SilenceUsage: true,
 	}
 

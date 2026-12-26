@@ -17,6 +17,7 @@ const (
 	StateEnabledActiveSurcharge LifecycleState = "ENABLED_IN_EXTENDED_SUPPORT"
 	StateEnabledApproachingEOL  LifecycleState = "ENABLED_APPROACHING_EOL"
 	StateStandardSupport        LifecycleState = "STANDARD_SUPPORT"
+	StateLifecycleUnknown       LifecycleState = "LIFECYCLE_UNKNOWN"
 )
 
 type PriorityTier string
@@ -36,6 +37,14 @@ type MajorLifecycle struct {
 	ExtendedSupportStartDate *time.Time `json:"extended_support_start_date,omitempty"`
 	ExtendedSupportEndDate   *time.Time `json:"extended_support_end_date,omitempty"`
 	Year3StartDate           *time.Time `json:"year_3_start_date,omitempty"`
+}
+
+// RegionCoverage reports auxiliary read-only API completeness per scanned region.
+type RegionCoverage struct {
+	Region         string `json:"region"`
+	Events         string `json:"events"`          // "complete" | "partial" | "missing"
+	Lifecycles     string `json:"lifecycles"`      // "complete" | "partial_fallback" | "fallback"
+	EngineVersions string `json:"engine_versions"` // "complete" | "partial" | "missing"
 }
 
 // TargetFinding represents one logical database unit evaluated by coldproof scan.
@@ -71,7 +80,7 @@ type TargetFinding struct {
 	ProjectedYr12MonthlyUSD    float64                `json:"projected_yr1_2_monthly_usd"`
 	ProjectedYr3MonthlyUSD     float64                `json:"projected_yr3_monthly_usd"`
 	Upcoming90dDeltaMonthlyUSD float64                `json:"upcoming_90d_delta_monthly_usd"`
-	ExposureCondition          string                 `json:"exposure_condition"` // "active", "projected_at_eol", or "conditional_if_auto_upgrade_fails"
+	ExposureCondition          string                 `json:"exposure_condition"` // "active", "projected_at_eol", "conditional_if_auto_upgrade_fails", or "unknown_lifecycle"
 	RateSource                 string                 `json:"rate_source"`
 	RateProvenance             pricing.RateProvenance `json:"rate_provenance"`
 
@@ -83,20 +92,23 @@ type TargetFinding struct {
 	RecentUpgradeFailureOrigin string   `json:"recent_upgrade_failure_origin,omitempty"` // "automatic" | "manual" | "unknown"
 	TargetEligibilityKnown     bool     `json:"target_eligibility_known"`
 	ValidMajorTargets          []string `json:"valid_major_targets,omitempty"`
-	RehearsalSupported         bool     `json:"rehearsal_supported"` // true for rds-instance (v0.2 scope)
+	RehearsalSupported         bool     `json:"rehearsal_supported"` // true for rds-instance (planned v0.2 scope)
 }
 
 // Report is the top-level structured output of coldproof scan.
 type Report struct {
-	GeneratedAt               time.Time       `json:"generated_at"`
-	RegionsScanned            []string        `json:"regions_scanned"`
-	TotalTargets              int             `json:"total_targets"`
-	ActiveMonthlyBurnUSD      float64         `json:"active_monthly_burn_usd"`
-	ActiveAnnualBurnUSD       float64         `json:"active_annual_burn_usd"`
-	Upcoming90dMonthlyUSD     float64         `json:"upcoming_90d_monthly_usd"`
-	ForcedUpgradeRiskCount    int             `json:"forced_upgrade_risk_count"`
-	FailedAutoUpgradeCount    int             `json:"failed_auto_upgrade_count"`
-	RecentUpgradeFailureCount int             `json:"recent_upgrade_failure_count"`
-	Findings                  []TargetFinding `json:"findings"`
-	Warnings                  []string        `json:"warnings,omitempty"`
+	GeneratedAt               time.Time        `json:"generated_at"`
+	RegionsScanned            []string         `json:"regions_scanned"`
+	RegionCoverage            []RegionCoverage `json:"region_coverage,omitempty"`
+	TotalTargets              int              `json:"total_targets"`
+	IncompleteTotals          bool             `json:"incomplete_totals"`
+	UnknownLifecycleCount     int              `json:"unknown_lifecycle_count"`
+	ActiveMonthlyBurnUSD      float64          `json:"active_monthly_burn_usd"`
+	ActiveAnnualBurnUSD       float64          `json:"active_annual_burn_usd"`
+	Upcoming90dMonthlyUSD     float64          `json:"upcoming_90d_monthly_usd"`
+	ForcedUpgradeRiskCount    int              `json:"forced_upgrade_risk_count"`
+	FailedAutoUpgradeCount    int              `json:"failed_auto_upgrade_count"`
+	RecentUpgradeFailureCount int              `json:"recent_upgrade_failure_count"`
+	Findings                  []TargetFinding  `json:"findings"`
+	Warnings                  []string         `json:"warnings,omitempty"`
 }

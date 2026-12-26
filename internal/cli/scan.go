@@ -114,9 +114,11 @@ func newScanCmd() *cobra.Command {
 func resolveRegions(ctx context.Context, cfg aws.Config, regionsFlag string, allRegions bool) ([]string, error) {
 	if regionsFlag != "" {
 		var regions []string
+		seen := make(map[string]bool)
 		for _, part := range strings.Split(regionsFlag, ",") {
-			r := strings.TrimSpace(part)
-			if r != "" {
+			r := strings.ToLower(strings.TrimSpace(part))
+			if r != "" && !seen[r] {
+				seen[r] = true
 				regions = append(regions, r)
 			}
 		}
@@ -139,16 +141,19 @@ func resolveRegions(ctx context.Context, cfg aws.Config, regionsFlag string, all
 			return nil, fmt.Errorf("discover enabled AWS regions (ec2:DescribeRegions): %w", err)
 		}
 		var regions []string
+		seen := make(map[string]bool)
 		for _, r := range out.Regions {
-			if name := aws.ToString(r.RegionName); name != "" {
+			name := strings.ToLower(strings.TrimSpace(aws.ToString(r.RegionName)))
+			if name != "" && !seen[name] {
+				seen[name] = true
 				regions = append(regions, name)
 			}
 		}
 		return regions, nil
 	}
 
-	if cfg.Region != "" {
-		return []string{cfg.Region}, nil
+	if r := strings.ToLower(strings.TrimSpace(cfg.Region)); r != "" {
+		return []string{r}, nil
 	}
 	return []string{"us-east-1"}, nil
 }
