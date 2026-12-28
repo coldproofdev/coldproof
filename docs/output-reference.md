@@ -11,7 +11,7 @@ The table has a header, a summary, a ranked list, notes, and two optional blocks
 | Active Extended Support burn | Sum of `active_monthly_usd`, and of `active_annual_usd`, across all rows |
 | Additional burn starting <=90 days | Sum of `upcoming_90d_delta_monthly_usd`: new enrollments and year-three increases due within 90 days |
 | Forced AWS auto-upgrade exposure | Count of rows in `DISABLED_UPGRADE_PENDING` or `DISABLED_APPROACHING_EOL` |
-| Failed automatic upgrade rollbacks | Count of rows in `FAILED_AUTO_UPGRADE`, then the count of all rows with a recent failed major upgrade |
+| Upgrade failures in Ext. Support | Count of rows in `EXTENDED_SUPPORT_UPGRADE_FAILED` or `FAILED_AUTO_UPGRADE`. In brackets: how many were likely the AWS forced upgrade (inferred from timing), how many RDS stated were automatic, and the count of all rows with a recent failed major upgrade. The first two appear only when non-zero |
 
 `[INCOMPLETE: ...]` on a line means the figure may be understated. The reason follows the colon.
 
@@ -52,8 +52,10 @@ The table has a header, a summary, a ranked list, notes, and two optional blocks
 | `active_annual_burn_usd` | number | Sum of active annual cost |
 | `upcoming_90d_monthly_usd` | number | Sum of upcoming monthly increases |
 | `forced_upgrade_risk_count` | int | Rows with Extended Support disabled and 180 days or fewer left, or past the end of standard support |
-| `failed_auto_upgrade_count` | int | Rows in `FAILED_AUTO_UPGRADE` |
+| `failed_auto_upgrade_count` | int | Rows in `FAILED_AUTO_UPGRADE`. Zero unless an RDS event text says the upgrade was automatic |
 | `recent_upgrade_failure_count` | int | Rows with any recent failed major upgrade |
+| `extended_support_upgrade_failure_count` | int | Rows in `EXTENDED_SUPPORT_UPGRADE_FAILED` or `FAILED_AUTO_UPGRADE` |
+| `inferred_auto_upgrade_failure_count` | int | Rows with `recent_upgrade_failure_origin_inferred` set |
 | `findings` | object[] | One per database, ranked |
 | `warnings` | string[] | Deduplicated. Omitted when empty |
 
@@ -128,7 +130,9 @@ The table has a header, a summary, a ranked list, notes, and two optional blocks
 | `read_replica_count` | int | |
 | `pending_engine_version` | string | A queued version change, if any |
 | `recent_failed_upgrade_event` | string | The RDS event message |
-| `recent_upgrade_failure_origin` | string | `automatic`, `manual`, `unknown` |
+| `recent_failed_upgrade_at` | timestamp | When RDS recorded that event |
+| `recent_upgrade_failure_origin` | string | `automatic`, `manual` or `unknown`, from the event text only. Real RDS events give `unknown` |
+| `recent_upgrade_failure_origin_inferred` | string | `likely_automatic` when the origin is `unknown` and the failure was within 30 days after standard support ended. Omitted otherwise. See [States and priority](states-and-priority.md#who-started-the-upgrade) |
 | `target_eligibility_known` | bool | False when the engine-version lookup did not cover this version |
 | `valid_major_targets` | string[] | Newest minor of each reachable major version |
 | `rehearsal_supported` | bool | True for `rds-instance`. Marks the planned scope of a later release and has no effect in v0.1 |

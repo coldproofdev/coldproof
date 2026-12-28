@@ -11,4 +11,4 @@
 | [Output reference](output-reference.md) | Every table column and JSON field |
 | [Limitations](limitations.md) | What the scan does not see or does not model |
 
-These pages describe v0.1.5. The scan makes no write calls and does not connect to any database.
+These pages describe v0.1.6. The scan makes no write calls and does not connect to any database.

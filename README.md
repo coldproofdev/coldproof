@@ -5,7 +5,7 @@ Open-source Go CLI (`Apache-2.0`) for **AWS RDS PostgreSQL and Aurora PostgreSQL
 1. **How much is delaying our upgrade costing (or about to cost)?**
    Calculates active and upcoming 90-day Extended Support exposure across provisioned Single-AZ/Multi-AZ instances (counting billed Multi-AZ standbys), Multi-AZ DB clusters, and per-instance Aurora Serverless v2 ACU usage via the AWS Price List API — including Year-3 (`2x`) rate step-ups and conditional exposure (`*`) on opted-out instances.
 2. **Which databases need attention first?**
-   Deterministically ranks your fleet across post-EOL failed automatic upgrade rollbacks, recent post-EOL upgrade failures, imminent forced AWS auto-upgrades (`EngineLifecycleSupport=open-source-rds-extended-support-disabled`), custom parameter groups, and read-replica fanout.
+   Deterministically ranks your fleet across failed major upgrades on databases past the end of standard support, imminent forced AWS auto-upgrades (`EngineLifecycleSupport=open-source-rds-extended-support-disabled`), custom parameter groups, and read-replica fanout.
 3. **What exact target versions are eligible?**
    Queries `DescribeDBMajorEngineVersions` and exact per-minor `DescribeDBEngineVersions` metadata so minor-version upgrade eligibility is preserved without cross-minor guessing.
 
@@ -17,17 +17,17 @@ Prebuilt `darwin`, `linux`, and `windows` (`amd64` / `arm64`) binaries with SHA-
 # Run via zero-shell Chainguard container image (linux/amd64 & linux/arm64)
 docker run --rm \
   -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
-  ghcr.io/coldproofdev/coldproof:0.1.5 scan --regions us-east-1,us-west-2
+  ghcr.io/coldproofdev/coldproof:0.1.6 scan --regions us-east-1,us-west-2
 
 # Download, verify SHA-256 checksum, and extract release binary (macOS or Linux)
 OS=$(uname -s | tr '[:upper:]' '[:lower:]') ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-curl -fsSLO "https://github.com/coldproofdev/coldproof/releases/download/v0.1.5/coldproof_0.1.5_${OS}_${ARCH}.tar.gz" \
-  && curl -fsSLO https://github.com/coldproofdev/coldproof/releases/download/v0.1.5/coldproof_0.1.5_checksums.txt \
-  && (sha256sum --ignore-missing -c coldproof_0.1.5_checksums.txt 2>/dev/null || shasum -a 256 --ignore-missing -c coldproof_0.1.5_checksums.txt) \
-  && tar -xzf "coldproof_0.1.5_${OS}_${ARCH}.tar.gz" coldproof
+curl -fsSLO "https://github.com/coldproofdev/coldproof/releases/download/v0.1.6/coldproof_0.1.6_${OS}_${ARCH}.tar.gz" \
+  && curl -fsSLO https://github.com/coldproofdev/coldproof/releases/download/v0.1.6/coldproof_0.1.6_checksums.txt \
+  && (sha256sum --ignore-missing -c coldproof_0.1.6_checksums.txt 2>/dev/null || shasum -a 256 --ignore-missing -c coldproof_0.1.6_checksums.txt) \
+  && tar -xzf "coldproof_0.1.6_${OS}_${ARCH}.tar.gz" coldproof
 
 # Install via Go toolchain (Go 1.25+)
-go install github.com/coldproofdev/coldproof/cmd/coldproof@v0.1.5
+go install github.com/coldproofdev/coldproof/cmd/coldproof@v0.1.6
 # or in a local checkout:
 go build -o bin/coldproof ./cmd/coldproof
 
