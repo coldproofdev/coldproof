@@ -85,15 +85,21 @@ type TargetFinding struct {
 	RateSource                 string                 `json:"rate_source"`
 	RateProvenance             pricing.RateProvenance `json:"rate_provenance"`
 
-	CustomParameterGroup       bool     `json:"custom_parameter_group"`
-	ParameterGroupNames        []string `json:"parameter_group_names,omitempty"`
-	ReadReplicaCount           int      `json:"read_replica_count"`
-	PendingEngineVersion       string   `json:"pending_engine_version,omitempty"`
-	RecentFailedUpgradeEvt     string   `json:"recent_failed_upgrade_event,omitempty"`
-	RecentUpgradeFailureOrigin string   `json:"recent_upgrade_failure_origin,omitempty"` // "automatic" | "manual" | "unknown"
-	TargetEligibilityKnown     bool     `json:"target_eligibility_known"`
-	ValidMajorTargets          []string `json:"valid_major_targets,omitempty"`
-	RehearsalSupported         bool     `json:"rehearsal_supported"` // true for rds-instance (planned v0.2 scope)
+	CustomParameterGroup   bool       `json:"custom_parameter_group"`
+	ParameterGroupNames    []string   `json:"parameter_group_names,omitempty"`
+	ReadReplicaCount       int        `json:"read_replica_count"`
+	PendingEngineVersion   string     `json:"pending_engine_version,omitempty"`
+	RecentFailedUpgradeEvt string     `json:"recent_failed_upgrade_event,omitempty"`
+	RecentFailedUpgradeAt  *time.Time `json:"recent_failed_upgrade_at,omitempty"`
+	// RecentUpgradeFailureOrigin comes from the RDS event text only. Documented RDS events do not say
+	// who started an upgrade, so real failures are "unknown".
+	RecentUpgradeFailureOrigin string `json:"recent_upgrade_failure_origin,omitempty"` // "automatic" | "manual" | "unknown"
+	// RecentUpgradeFailureOriginInferred is "likely_automatic" when the origin is unknown and the failure
+	// happened within 30 days after standard support ended. It is inferred from timing.
+	RecentUpgradeFailureOriginInferred string   `json:"recent_upgrade_failure_origin_inferred,omitempty"`
+	TargetEligibilityKnown             bool     `json:"target_eligibility_known"`
+	ValidMajorTargets                  []string `json:"valid_major_targets,omitempty"`
+	RehearsalSupported                 bool     `json:"rehearsal_supported"` // true for rds-instance (planned v0.2 scope)
 }
 
 // Report is the top-level structured output of coldproof scan.
@@ -110,8 +116,12 @@ type Report struct {
 	ForcedUpgradeRiskCount    int              `json:"forced_upgrade_risk_count"`
 	FailedAutoUpgradeCount    int              `json:"failed_auto_upgrade_count"`
 	RecentUpgradeFailureCount int              `json:"recent_upgrade_failure_count"`
-	Findings                  []TargetFinding  `json:"findings"`
-	Warnings                  []string         `json:"warnings,omitempty"`
+	// ExtendedSupportUpgradeFailureCount counts databases past standard support with a recent failed major upgrade.
+	ExtendedSupportUpgradeFailureCount int `json:"extended_support_upgrade_failure_count"`
+	// InferredAutoUpgradeFailureCount counts those whose failure was likely the AWS forced upgrade (inferred from timing).
+	InferredAutoUpgradeFailureCount int             `json:"inferred_auto_upgrade_failure_count"`
+	Findings                        []TargetFinding `json:"findings"`
+	Warnings                        []string        `json:"warnings,omitempty"`
 }
 
 // IncompleteReasons lists why the report may be missing something: failed-upgrade events or upgrade

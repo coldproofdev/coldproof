@@ -236,43 +236,49 @@ func (s *Scanner) evaluateStandaloneInstance(
 	if state == StateLifecycleUnknown {
 		warnings = append(warnings, fmt.Sprintf("%s/%s (%s %s): lifecycle dates unknown; excluded from active Extended Support totals (report totals marked incomplete)", rc.Region, id, eng, ver))
 	}
+	inferredOrigin := ""
+	if state == StateExtendedUpgradeFailed {
+		inferredOrigin = inferredFailureOrigin(failEv, lc)
+	}
 	targets, targetsKnown := lookupExactUpgradeTargets(upgradeTargets, eng, ver)
 
 	return TargetFinding{
-		Region:                     rc.Region,
-		Identifier:                 id,
-		ResourceKind:               "rds-instance",
-		Engine:                     eng,
-		EngineVersion:              ver,
-		MajorVersion:               major,
-		InstanceClassSummary:       cls,
-		MultiAZ:                    multiAZ,
-		BilledNodeCount:            nodeCount,
-		TotalBilledVCPUs:           totalVCPUs,
-		EngineLifecycleSupport:     lcSetting,
-		State:                      state,
-		StateSummary:               summary,
-		StandardSupportEnd:         lc.StandardSupportEndDate,
-		DaysUntilStandardEOL:       computeDaysUntil(now, lc.StandardSupportEndDate),
-		Year3SupportStart:          lc.Year3StartDate,
-		DaysUntilYear3:             computeDaysUntil(now, lc.Year3StartDate),
-		ActiveMonthlyUSD:           roundCents(activeMonthly),
-		ActiveAnnualUSD:            roundCents(activeMonthly * 12),
-		ProjectedYr12MonthlyUSD:    roundCents(yr12Monthly),
-		ProjectedYr3MonthlyUSD:     roundCents(yr3Monthly),
-		Upcoming90dDeltaMonthlyUSD: roundCents(upcomingDelta),
-		ExposureCondition:          exposureCond,
-		RateSource:                 rates.Source,
-		RateProvenance:             rates.Provenance,
-		CustomParameterGroup:       customPG,
-		ParameterGroupNames:        pgNames,
-		ReadReplicaCount:           len(inst.ReadReplicaDBInstanceIdentifiers) + len(inst.ReadReplicaDBClusterIdentifiers),
-		PendingEngineVersion:       pendingVer,
-		RecentFailedUpgradeEvt:     failEv.Message,
-		RecentUpgradeFailureOrigin: failEv.Origin,
-		TargetEligibilityKnown:     targetsKnown,
-		ValidMajorTargets:          targets,
-		RehearsalSupported:         true,
+		Region:                             rc.Region,
+		Identifier:                         id,
+		ResourceKind:                       "rds-instance",
+		Engine:                             eng,
+		EngineVersion:                      ver,
+		MajorVersion:                       major,
+		InstanceClassSummary:               cls,
+		MultiAZ:                            multiAZ,
+		BilledNodeCount:                    nodeCount,
+		TotalBilledVCPUs:                   totalVCPUs,
+		EngineLifecycleSupport:             lcSetting,
+		State:                              state,
+		StateSummary:                       summary,
+		StandardSupportEnd:                 lc.StandardSupportEndDate,
+		DaysUntilStandardEOL:               computeDaysUntil(now, lc.StandardSupportEndDate),
+		Year3SupportStart:                  lc.Year3StartDate,
+		DaysUntilYear3:                     computeDaysUntil(now, lc.Year3StartDate),
+		ActiveMonthlyUSD:                   roundCents(activeMonthly),
+		ActiveAnnualUSD:                    roundCents(activeMonthly * 12),
+		ProjectedYr12MonthlyUSD:            roundCents(yr12Monthly),
+		ProjectedYr3MonthlyUSD:             roundCents(yr3Monthly),
+		Upcoming90dDeltaMonthlyUSD:         roundCents(upcomingDelta),
+		ExposureCondition:                  exposureCond,
+		RateSource:                         rates.Source,
+		RateProvenance:                     rates.Provenance,
+		CustomParameterGroup:               customPG,
+		ParameterGroupNames:                pgNames,
+		ReadReplicaCount:                   len(inst.ReadReplicaDBInstanceIdentifiers) + len(inst.ReadReplicaDBClusterIdentifiers),
+		PendingEngineVersion:               pendingVer,
+		RecentFailedUpgradeEvt:             failEv.Message,
+		RecentUpgradeFailureOrigin:         failEv.Origin,
+		RecentUpgradeFailureOriginInferred: inferredOrigin,
+		RecentFailedUpgradeAt:              failureDatePtr(failEv),
+		TargetEligibilityKnown:             targetsKnown,
+		ValidMajorTargets:                  targets,
+		RehearsalSupported:                 true,
 	}, warnings
 }
 
@@ -375,6 +381,10 @@ func (s *Scanner) evaluateCluster(
 	if state == StateLifecycleUnknown {
 		warnings = append(warnings, fmt.Sprintf("%s/%s (%s %s): lifecycle dates unknown; excluded from active Extended Support totals (report totals marked incomplete)", rc.Region, id, eng, ver))
 	}
+	inferredOrigin := ""
+	if state == StateExtendedUpgradeFailed {
+		inferredOrigin = inferredFailureOrigin(failEv, lc)
+	}
 	targets, targetsKnown := lookupExactUpgradeTargets(upgradeTargets, eng, ver)
 
 	kind := "aurora-cluster"
@@ -394,42 +404,44 @@ func (s *Scanner) evaluateCluster(
 	}
 
 	return TargetFinding{
-		Region:                     rc.Region,
-		Identifier:                 id,
-		ResourceKind:               kind,
-		Engine:                     eng,
-		EngineVersion:              ver,
-		MajorVersion:               major,
-		InstanceClassSummary:       strings.Join(classSummaryParts, ","),
-		MultiAZ:                    aws.ToBool(cl.MultiAZ) || billedNodes > 1,
-		BilledNodeCount:            billedNodes,
-		TotalBilledVCPUs:           totalVCPUs,
-		TotalEstimatedACUs:         roundCents(totalACUs),
-		ACUSource:                  acuSource,
-		EngineLifecycleSupport:     lcSetting,
-		State:                      state,
-		StateSummary:               summary,
-		StandardSupportEnd:         lc.StandardSupportEndDate,
-		DaysUntilStandardEOL:       computeDaysUntil(now, lc.StandardSupportEndDate),
-		Year3SupportStart:          lc.Year3StartDate,
-		DaysUntilYear3:             computeDaysUntil(now, lc.Year3StartDate),
-		ActiveMonthlyUSD:           roundCents(activeMonthly),
-		ActiveAnnualUSD:            roundCents(activeMonthly * 12),
-		ProjectedYr12MonthlyUSD:    roundCents(yr12Monthly),
-		ProjectedYr3MonthlyUSD:     roundCents(yr3Monthly),
-		Upcoming90dDeltaMonthlyUSD: roundCents(upcomingDelta),
-		ExposureCondition:          exposureCond,
-		RateSource:                 rates.Source,
-		RateProvenance:             rates.Provenance,
-		CustomParameterGroup:       customPG,
-		ParameterGroupNames:        pgNames,
-		ReadReplicaCount:           len(cl.ReadReplicaIdentifiers),
-		PendingEngineVersion:       pendingVer,
-		RecentFailedUpgradeEvt:     failEv.Message,
-		RecentUpgradeFailureOrigin: failEv.Origin,
-		TargetEligibilityKnown:     targetsKnown,
-		ValidMajorTargets:          targets,
-		RehearsalSupported:         false,
+		Region:                             rc.Region,
+		Identifier:                         id,
+		ResourceKind:                       kind,
+		Engine:                             eng,
+		EngineVersion:                      ver,
+		MajorVersion:                       major,
+		InstanceClassSummary:               strings.Join(classSummaryParts, ","),
+		MultiAZ:                            aws.ToBool(cl.MultiAZ) || billedNodes > 1,
+		BilledNodeCount:                    billedNodes,
+		TotalBilledVCPUs:                   totalVCPUs,
+		TotalEstimatedACUs:                 roundCents(totalACUs),
+		ACUSource:                          acuSource,
+		EngineLifecycleSupport:             lcSetting,
+		State:                              state,
+		StateSummary:                       summary,
+		StandardSupportEnd:                 lc.StandardSupportEndDate,
+		DaysUntilStandardEOL:               computeDaysUntil(now, lc.StandardSupportEndDate),
+		Year3SupportStart:                  lc.Year3StartDate,
+		DaysUntilYear3:                     computeDaysUntil(now, lc.Year3StartDate),
+		ActiveMonthlyUSD:                   roundCents(activeMonthly),
+		ActiveAnnualUSD:                    roundCents(activeMonthly * 12),
+		ProjectedYr12MonthlyUSD:            roundCents(yr12Monthly),
+		ProjectedYr3MonthlyUSD:             roundCents(yr3Monthly),
+		Upcoming90dDeltaMonthlyUSD:         roundCents(upcomingDelta),
+		ExposureCondition:                  exposureCond,
+		RateSource:                         rates.Source,
+		RateProvenance:                     rates.Provenance,
+		CustomParameterGroup:               customPG,
+		ParameterGroupNames:                pgNames,
+		ReadReplicaCount:                   len(cl.ReadReplicaIdentifiers),
+		PendingEngineVersion:               pendingVer,
+		RecentFailedUpgradeEvt:             failEv.Message,
+		RecentUpgradeFailureOrigin:         failEv.Origin,
+		RecentUpgradeFailureOriginInferred: inferredOrigin,
+		RecentFailedUpgradeAt:              failureDatePtr(failEv),
+		TargetEligibilityKnown:             targetsKnown,
+		ValidMajorTargets:                  targets,
+		RehearsalSupported:                 false,
 	}, warnings
 }
 
@@ -438,7 +450,38 @@ const eventLookback = 14*24*time.Hour - time.Hour
 
 type upgradeFailureEvent struct {
 	Message string
-	Origin  string // "automatic" | "manual" | "unknown"
+	Origin  string // "automatic" | "manual" | "unknown", taken from the event text only
+	Date    time.Time
+}
+
+// autoUpgradeInferenceWindow is how long after the end of standard support a failed upgrade
+// of unknown origin is treated as likely started by AWS. AWS says the forced upgrade happens
+// "on or shortly after" that date, and RDS event text does not say who started an upgrade.
+const autoUpgradeInferenceWindow = 30 * 24 * time.Hour
+
+// OriginInferredLikelyAutomatic marks a failure whose origin was inferred from timing.
+const OriginInferredLikelyAutomatic = "likely_automatic"
+
+// inferredFailureOrigin returns OriginInferredLikelyAutomatic when the event text does not
+// state an origin and the failure happened within autoUpgradeInferenceWindow after standard
+// support ended. It is a guess: a user's own failed attempt in that window looks the same.
+func inferredFailureOrigin(ev upgradeFailureEvent, lc MajorLifecycle) string {
+	if ev.Message == "" || ev.Origin != "unknown" || ev.Date.IsZero() || lc.StandardSupportEndDate == nil {
+		return ""
+	}
+	eol := *lc.StandardSupportEndDate
+	if ev.Date.Before(eol) || !ev.Date.Before(eol.Add(autoUpgradeInferenceWindow)) {
+		return ""
+	}
+	return OriginInferredLikelyAutomatic
+}
+
+func failureDatePtr(ev upgradeFailureEvent) *time.Time {
+	if ev.Message == "" || ev.Date.IsZero() {
+		return nil
+	}
+	d := ev.Date.UTC()
+	return &d
 }
 
 func rateWarnings(region, engine, major string, usesACU bool, rates pricing.Rates) []string {
@@ -535,9 +578,11 @@ func classifyStateAndCost(
 				upcoming90dDelta,
 				"active"
 		}
-		originNote := "initiation origin unknown from RDS event"
+		originNote := "RDS event does not say who started it"
 		if failEv.Origin == "manual" {
 			originNote = "manual upgrade attempt"
+		} else if inferredFailureOrigin(failEv, lc) != "" {
+			originNote = "likely the AWS forced upgrade: it failed within 30 days after standard support ended; inferred from timing, not stated by RDS"
 		}
 		return StateExtendedUpgradeFailed,
 			fmt.Sprintf("Past standard-support EOL with recent major upgrade failure (%s); Extended Support active and accruing charges", originNote),
@@ -651,6 +696,12 @@ func rankAndSummarize(rep *Report) {
 		if f.State == StateFailedAutoUpgrade {
 			rep.FailedAutoUpgradeCount++
 		}
+		if f.State == StateFailedAutoUpgrade || f.State == StateExtendedUpgradeFailed {
+			rep.ExtendedSupportUpgradeFailureCount++
+		}
+		if f.RecentUpgradeFailureOriginInferred == OriginInferredLikelyAutomatic {
+			rep.InferredAutoUpgradeFailureCount++
+		}
 		if f.RecentFailedUpgradeEvt != "" {
 			rep.RecentUpgradeFailureCount++
 		}
@@ -667,7 +718,11 @@ func scoreDatabasePriority(f *TargetFinding) {
 		reasons = append(reasons, "past EOL with failed automatic major upgrade rollback (accruing Extended Support fees)")
 	case StateExtendedUpgradeFailed:
 		score += 9500 + f.ActiveMonthlyUSD
-		reasons = append(reasons, fmt.Sprintf("past EOL with recent major upgrade failure (origin=%s; accruing Extended Support fees)", f.RecentUpgradeFailureOrigin))
+		origin := f.RecentUpgradeFailureOrigin
+		if f.RecentUpgradeFailureOriginInferred == OriginInferredLikelyAutomatic {
+			origin = "unknown, likely AWS forced upgrade (inferred from timing)"
+		}
+		reasons = append(reasons, fmt.Sprintf("past EOL with recent major upgrade failure (origin=%s; accruing Extended Support fees)", origin))
 	case StateDisabledUpgradePending:
 		score += 9000
 		reasons = append(reasons, "imminent forced AWS auto-upgrade queued/due (Extended Support disabled)")
@@ -998,7 +1053,7 @@ var (
 	reEvtManualWord    = regexp.MustCompile(`(?i)\b(manual|manually|user-initiated|user\s+initiated)\b`)
 	reEvtAutomaticWord = regexp.MustCompile(`(?i)\b(automatic|automatically|auto-upgrade|auto\s+upgrade)\b`)
 	reEvtFailureTokens = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)\b(cannot|can\s+not)\s+be\s+(upgraded|completed)\b`),
+		regexp.MustCompile(`(?i)\b(cannot|can\s+not|can't|couldn't|could\s+not)\s+(be\s+)?(upgraded?|completed)\b`),
 		regexp.MustCompile(`(?i)\bunable\s+to\s+upgrade\b`),
 		regexp.MustCompile(`(?i)\b(failed|failure|aborted|blocked)\b`),
 		regexp.MustCompile(`(?i)\b(rolled\s+back|rollback)\b`),
@@ -1079,11 +1134,16 @@ func fetchFailedUpgradeEvents(ctx context.Context, region string, now time.Time,
 				continue
 			}
 			rec := upgradeFailureEvent{Message: msg, Origin: origin}
-			switch ev.SourceType {
-			case rdstypes.SourceTypeDbCluster:
-				events["cluster:"+srcID] = rec
-			default:
-				events["instance:"+srcID] = rec
+			if ev.Date != nil {
+				rec.Date = *ev.Date
+			}
+			key := "instance:" + srcID
+			if ev.SourceType == rdstypes.SourceTypeDbCluster {
+				key = "cluster:" + srcID
+			}
+			// Keep the most recent failure for each source.
+			if prev, seen := events[key]; !seen || !rec.Date.Before(prev.Date) {
+				events[key] = rec
 			}
 		}
 		if out.Marker == nil || *out.Marker == "" {

@@ -159,3 +159,23 @@ func TestWriteTableShowsWarningsAndCoverageWithNoDatabases(t *testing.T) {
 		t.Errorf("empty-fleet table should not print the ranked table header")
 	}
 }
+
+func TestWriteTableUpgradeFailureSummaryLine(t *testing.T) {
+	var buf bytes.Buffer
+	rep := &scan.Report{
+		RegionsScanned:                     []string{"us-east-1"},
+		RecentUpgradeFailureCount:          3,
+		ExtendedSupportUpgradeFailureCount: 2,
+		InferredAutoUpgradeFailureCount:    1,
+	}
+	if err := WriteTable(&buf, rep); err != nil {
+		t.Fatal(err)
+	}
+	want := "Upgrade failures in Ext. Support:   2 database(s) (1 likely AWS forced upgrade, inferred from timing; 3 recent major upgrade failures in total)"
+	if !strings.Contains(buf.String(), want) {
+		t.Errorf("summary line missing.\nwant: %s\ngot:\n%s", want, buf.String())
+	}
+	if strings.Contains(buf.String(), "stated automatic by RDS") {
+		t.Errorf("must not mention RDS-stated automatic failures when there are none")
+	}
+}

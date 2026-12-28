@@ -76,7 +76,14 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 	if len(missingEvtRegions) > 0 {
 		evtNote = fmt.Sprintf(" [INCOMPLETE: event coverage %s]", strings.Join(missingEvtRegions, ", "))
 	}
-	ew.printf("   Failed automatic upgrade rollbacks: %d database(s) (%d total recent major upgrade failures)%s\n\n", rep.FailedAutoUpgradeCount, rep.RecentUpgradeFailureCount, evtNote)
+	failParts := []string{fmt.Sprintf("%d recent major upgrade failures in total", rep.RecentUpgradeFailureCount)}
+	if rep.InferredAutoUpgradeFailureCount > 0 {
+		failParts = append([]string{fmt.Sprintf("%d likely AWS forced upgrade, inferred from timing", rep.InferredAutoUpgradeFailureCount)}, failParts...)
+	}
+	if rep.FailedAutoUpgradeCount > 0 {
+		failParts = append([]string{fmt.Sprintf("%d stated automatic by RDS", rep.FailedAutoUpgradeCount)}, failParts...)
+	}
+	ew.printf("   Upgrade failures in Ext. Support:   %d database(s) (%s)%s\n\n", rep.ExtendedSupportUpgradeFailureCount, strings.Join(failParts, "; "), evtNote)
 
 	if len(rep.Findings) == 0 {
 		ew.println("No RDS PostgreSQL or Aurora PostgreSQL resources found in scanned regions.")
@@ -187,8 +194,8 @@ func writeFindingsTable(ew *errWriter, rep *scan.Report) error {
 	}
 	ew.println("  - * marks conditional exposure on opted-out databases (charged only if AWS")
 	ew.println("    automatic upgrade fails and rolls back into Extended Support).")
-	ew.println("  - Test FAILED_AUTO_UPGRADE and opted-out near-EOL databases on a snapshot copy")
-	ew.println("    before AWS maintenance windows.")
+	ew.println("  - Test databases with a failed upgrade and opted-out near-EOL databases on a")
+	ew.println("    snapshot copy before AWS maintenance windows.")
 	return ew.err
 }
 
