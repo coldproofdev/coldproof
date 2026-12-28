@@ -17,17 +17,17 @@ Prebuilt `darwin`, `linux`, and `windows` (`amd64` / `arm64`) binaries with SHA-
 # Run via zero-shell Chainguard container image (linux/amd64 & linux/arm64)
 docker run --rm \
   -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
-  ghcr.io/coldproofdev/coldproof:0.1.4 scan --regions us-east-1,us-west-2
+  ghcr.io/coldproofdev/coldproof:0.1.5 scan --regions us-east-1,us-west-2
 
 # Download, verify SHA-256 checksum, and extract release binary (macOS or Linux)
 OS=$(uname -s | tr '[:upper:]' '[:lower:]') ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-curl -fsSLO "https://github.com/coldproofdev/coldproof/releases/download/v0.1.4/coldproof_0.1.4_${OS}_${ARCH}.tar.gz" \
-  && curl -fsSLO https://github.com/coldproofdev/coldproof/releases/download/v0.1.4/coldproof_0.1.4_checksums.txt \
-  && (sha256sum --ignore-missing -c coldproof_0.1.4_checksums.txt 2>/dev/null || shasum -a 256 --ignore-missing -c coldproof_0.1.4_checksums.txt) \
-  && tar -xzf "coldproof_0.1.4_${OS}_${ARCH}.tar.gz" coldproof
+curl -fsSLO "https://github.com/coldproofdev/coldproof/releases/download/v0.1.5/coldproof_0.1.5_${OS}_${ARCH}.tar.gz" \
+  && curl -fsSLO https://github.com/coldproofdev/coldproof/releases/download/v0.1.5/coldproof_0.1.5_checksums.txt \
+  && (sha256sum --ignore-missing -c coldproof_0.1.5_checksums.txt 2>/dev/null || shasum -a 256 --ignore-missing -c coldproof_0.1.5_checksums.txt) \
+  && tar -xzf "coldproof_0.1.5_${OS}_${ARCH}.tar.gz" coldproof
 
 # Install via Go toolchain (Go 1.25+)
-go install github.com/coldproofdev/coldproof/cmd/coldproof@v0.1.4
+go install github.com/coldproofdev/coldproof/cmd/coldproof@v0.1.5
 # or in a local checkout:
 go build -o bin/coldproof ./cmd/coldproof
 
@@ -65,6 +65,18 @@ coldproof scan --all-regions --format json --out scan-report.json
 ```
 
 *(If `pricing:GetProducts` is omitted, pass `--offline-rates` to use documented baseline US Extended Support rates with explicit `baseline_fallback` rate provenance.)*
+
+## Exit Codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Report written, nothing missing |
+| `1` | No report (credentials, inventory listing, or output failure) |
+| `2` | Report written but incomplete: failed-upgrade events or upgrade targets could not be fully read, or a database has unknown lifecycle dates. Pass `--allow-incomplete` to exit `0` instead |
+
+## Documentation
+
+See [`docs/`](./docs/README.md) for usage, permissions, how states and priority are computed, cost estimates, the full output reference, and known limitations.
 
 ## License
 
