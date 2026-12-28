@@ -97,7 +97,7 @@ func (s *Scanner) Scan(ctx context.Context, regions []RegionClients) (*Report, e
 func (s *Scanner) scanRegion(ctx context.Context, now time.Time, rc RegionClients) ([]TargetFinding, RegionCoverage, []string, error) {
 	var warnings []string
 
-	lifecycles, lcCov, lcWarn := fetchMajorLifecycles(ctx, rc.Region, rc.RDS)
+	lifecycles, lcCov, lcWarn, lcOmitted := fetchMajorLifecycles(ctx, rc.Region, rc.RDS)
 	warnings = append(warnings, lcWarn...)
 
 	upgradeTargets, evCov, evWarn := fetchExactUpgradeTargets(ctx, rc.Region, rc.RDS)
@@ -153,6 +153,20 @@ func (s *Scanner) scanRegion(ctx context.Context, now time.Time, rc RegionClient
 		f, w := s.evaluateCluster(ctx, now, rc, cl, members, lifecycles, upgradeTargets, failedUpgradeEvents)
 		warnings = append(warnings, w...)
 		findings = append(findings, f)
+	}
+
+	// AWS returns no lifecycle dates for some major versions (a newly released one, for example).
+	// That only matters, and is only reported, when a scanned database runs one of them.
+	reported := make(map[string]bool)
+	for _, f := range findings {
+		key := f.Engine + ":" + f.MajorVersion
+		if lcOmitted[key] && !reported[key] {
+			reported[key] = true
+			warnings = append(warnings, fmt.Sprintf("%s: DescribeDBMajorEngineVersions(%s %s) omitted lifecycle dates; preserved documented AWS release calendar fallback fields", rc.Region, f.Engine, f.MajorVersion))
+			if cov.Lifecycles == "complete" {
+				cov.Lifecycles = "partial_fallback"
+			}
+		}
 	}
 
 	return findings, cov, warnings, nil
@@ -303,9 +317,12 @@ func (s *Scanner) evaluateCluster(
 		}
 		if isServerless {
 			instID := aws.ToString(m.DBInstanceIdentifier)
-			acu, src := fetchInstanceAverageACU(ctx, now, rc.CloudWatch, instID, minACU)
+			acu, src, fallbackReason := fetchInstanceAverageACU(ctx, now, rc.CloudWatch, instID, minACU)
 			totalACUs += acu
 			acuSources = append(acuSources, src)
+			if fallbackReason != "" {
+				warnings = append(warnings, fmt.Sprintf("%s/%s member %s: CloudWatch ServerlessDatabaseCapacity unavailable (%s); Serverless v2 cost estimated from %.2f ACU (%s) instead of the 7-day average", rc.Region, id, instID, fallbackReason, acu, src))
+			}
 		} else {
 			totalVCPUs += vcpus
 		}
@@ -415,6 +432,9 @@ func (s *Scanner) evaluateCluster(
 		RehearsalSupported:         false,
 	}, warnings
 }
+
+// eventLookback is how far back failed-upgrade events are read. RDS keeps events for 14 days.
+const eventLookback = 14*24*time.Hour - time.Hour
 
 type upgradeFailureEvent struct {
 	Message string
@@ -715,9 +735,12 @@ func scoreDatabasePriority(f *TargetFinding) {
 	f.PriorityReasons = reasons
 }
 
-func fetchMajorLifecycles(ctx context.Context, region string, client RDSAPI) (map[string]MajorLifecycle, string, []string) {
+// fetchMajorLifecycles returns lifecycle dates per "engine:major", the coverage status, warnings, and
+// the set of keys for which AWS answered but omitted dates, so built-in calendar dates were kept.
+func fetchMajorLifecycles(ctx context.Context, region string, client RDSAPI) (map[string]MajorLifecycle, string, []string, map[string]bool) {
 	result := defaultPostgresLifecycles()
 	var warnings []string
+	omitted := make(map[string]bool)
 
 	engines := []string{"postgres", "aurora-postgresql"}
 	failedFirstPage := 0
@@ -786,8 +809,7 @@ func fetchMajorLifecycles(ctx context.Context, region string, client RDSAPI) (ma
 					entry.Year3StartDate = &yr3
 				}
 				if (!sawStd || !sawExtStart) && hadFallback {
-					partialFallback = true
-					warnings = append(warnings, fmt.Sprintf("%s: DescribeDBMajorEngineVersions(%s %s) omitted lifecycle dates; preserved documented AWS release calendar fallback fields", region, eng, maj))
+					omitted[key] = true
 				}
 				result[key] = entry
 			}
@@ -804,7 +826,7 @@ func fetchMajorLifecycles(ctx context.Context, region string, client RDSAPI) (ma
 	} else if failedFirstPage > 0 || partialFallback {
 		covStatus = "partial_fallback"
 	}
-	return result, covStatus, warnings
+	return result, covStatus, warnings, omitted
 }
 
 func defaultPostgresLifecycles() map[string]MajorLifecycle {
@@ -1027,7 +1049,9 @@ func isUpgradeFailureMessage(msg string) bool {
 func fetchFailedUpgradeEvents(ctx context.Context, region string, now time.Time, client RDSAPI) (map[string]upgradeFailureEvent, string, []string) {
 	events := make(map[string]upgradeFailureEvent)
 	var warnings []string
-	start := now.Add(-14 * 24 * time.Hour)
+	// RDS rejects a StartTime more than 14 days old, and the request arrives after "now" was taken,
+	// so asking for exactly 14 days always fails. Stay an hour inside the limit.
+	start := now.Add(-eventLookback)
 	var marker *string
 	page := 0
 	for {
@@ -1070,7 +1094,10 @@ func fetchFailedUpgradeEvents(ctx context.Context, region string, now time.Time,
 	return events, "complete", warnings
 }
 
-func fetchInstanceAverageACU(ctx context.Context, now time.Time, cw CloudWatchAPI, instanceID string, fallbackMinACU float64) (float64, string) {
+// fetchInstanceAverageACU returns the 7-day average ACUs for one Serverless v2 instance. When CloudWatch
+// cannot supply it, the third return value says why and the estimate falls back to the cluster minimum.
+func fetchInstanceAverageACU(ctx context.Context, now time.Time, cw CloudWatchAPI, instanceID string, fallbackMinACU float64) (float64, string, string) {
+	reason := "no CloudWatch client"
 	if cw != nil && instanceID != "" {
 		start := now.Add(-7 * 24 * time.Hour)
 		out, err := cw.GetMetricStatistics(ctx, &cloudwatch.GetMetricStatisticsInput{
@@ -1087,7 +1114,13 @@ func fetchInstanceAverageACU(ctx context.Context, now time.Time, cw CloudWatchAP
 			Period:     aws.Int32(3600),
 			Statistics: []cwtypes.Statistic{cwtypes.StatisticAverage},
 		})
-		if err == nil && len(out.Datapoints) > 0 {
+		switch {
+		case err != nil:
+			reason = fmt.Sprintf("cloudwatch:GetMetricStatistics failed: %v", err)
+		case len(out.Datapoints) == 0:
+			reason = "no datapoints in the last 7 days"
+		default:
+			reason = "no datapoints in the last 7 days"
 			var sum float64
 			var count int
 			for _, dp := range out.Datapoints {
@@ -1097,14 +1130,14 @@ func fetchInstanceAverageACU(ctx context.Context, now time.Time, cw CloudWatchAP
 				}
 			}
 			if count > 0 {
-				return sum / float64(count), "cloudwatch_7d_instance_avg"
+				return sum / float64(count), "cloudwatch_7d_instance_avg", ""
 			}
 		}
 	}
 	if fallbackMinACU > 0 {
-		return fallbackMinACU, "cluster_min_acu_fallback"
+		return fallbackMinACU, "cluster_min_acu_fallback", reason
 	}
-	return 0.5, "default_0.5_acu_fallback"
+	return 0.5, "default_0.5_acu_fallback", reason
 }
 
 func listAllClusters(ctx context.Context, client RDSAPI) ([]rdstypes.DBCluster, error) {

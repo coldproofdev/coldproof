@@ -138,3 +138,24 @@ func TestWriteTable_WrapsLongWarnings(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteTableShowsWarningsAndCoverageWithNoDatabases(t *testing.T) {
+	rep := &scan.Report{
+		RegionsScanned: []string{"us-east-1"},
+		RegionCoverage: []scan.RegionCoverage{{Region: "us-east-1", Events: "missing", Lifecycles: "complete", EngineVersions: "complete"}},
+		Warnings:       []string{"us-east-1: rds:DescribeEvents failed"},
+	}
+	var buf bytes.Buffer
+	if err := WriteTable(&buf, rep); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{"No RDS PostgreSQL", "Degraded Metadata Coverage", "events=missing", "Warnings:", "rds:DescribeEvents failed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("empty-fleet table is missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "PRIORITIZED UPGRADE ORDER") {
+		t.Errorf("empty-fleet table should not print the ranked table header")
+	}
+}

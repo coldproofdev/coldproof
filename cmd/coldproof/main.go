@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
 	"syscall"
@@ -14,6 +15,10 @@ func main() {
 	defer stop()
 
 	if err := cli.NewRootCmd().ExecuteContext(ctx); err != nil {
+		if errors.Is(err, cli.ErrIncompleteReport) {
+			// The report was written, but a supporting lookup failed.
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }

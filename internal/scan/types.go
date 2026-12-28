@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/coldproofdev/coldproof/internal/pricing"
@@ -111,4 +112,24 @@ type Report struct {
 	RecentUpgradeFailureCount int              `json:"recent_upgrade_failure_count"`
 	Findings                  []TargetFinding  `json:"findings"`
 	Warnings                  []string         `json:"warnings,omitempty"`
+}
+
+// IncompleteReasons lists why the report may be missing something: failed-upgrade events or upgrade
+// targets that could not be fully read in some region, or databases whose lifecycle dates are unknown.
+// Fallbacks that still produce a figure (built-in lifecycle calendar, baseline rates, minimum ACUs)
+// are reported as warnings instead. It returns nil when nothing is missing.
+func (r *Report) IncompleteReasons() []string {
+	var reasons []string
+	for _, cov := range r.RegionCoverage {
+		if cov.Events != "" && cov.Events != "complete" {
+			reasons = append(reasons, fmt.Sprintf("%s: events=%s", cov.Region, cov.Events))
+		}
+		if cov.EngineVersions != "" && cov.EngineVersions != "complete" {
+			reasons = append(reasons, fmt.Sprintf("%s: engine_versions=%s", cov.Region, cov.EngineVersions))
+		}
+	}
+	if r.UnknownLifecycleCount > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d database(s) with unknown lifecycle dates", r.UnknownLifecycleCount))
+	}
+	return reasons
 }

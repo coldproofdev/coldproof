@@ -80,8 +80,38 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 
 	if len(rep.Findings) == 0 {
 		ew.println("No RDS PostgreSQL or Aurora PostgreSQL resources found in scanned regions.")
-		return ew.err
+	} else if err := writeFindingsTable(ew, rep); err != nil {
+		return err
 	}
+
+	var degradedCov []scan.RegionCoverage
+	for _, cov := range rep.RegionCoverage {
+		if (cov.Events != "" && cov.Events != "complete") ||
+			(cov.Lifecycles != "" && cov.Lifecycles != "complete") ||
+			(cov.EngineVersions != "" && cov.EngineVersions != "complete") {
+			degradedCov = append(degradedCov, cov)
+		}
+	}
+	if len(degradedCov) > 0 {
+		ew.println("\nDegraded Metadata Coverage:")
+		for _, cov := range degradedCov {
+			ew.printf("  ! %s: events=%s, lifecycles=%s, engine_versions=%s\n", cov.Region, cov.Events, cov.Lifecycles, cov.EngineVersions)
+		}
+	}
+
+	if len(rep.Warnings) > 0 {
+		ew.println("\nWarnings:")
+		for _, warn := range rep.Warnings {
+			for _, line := range wrapWarningLine(warn, 126) {
+				ew.println(line)
+			}
+		}
+	}
+	return ew.err
+}
+
+// writeFindingsTable prints the ranked table and its notes.
+func writeFindingsTable(ew *errWriter, rep *scan.Report) error {
 
 	usedFallback := false
 	usedLiveAPI := false
@@ -159,30 +189,6 @@ func WriteTable(w io.Writer, rep *scan.Report) error {
 	ew.println("    automatic upgrade fails and rolls back into Extended Support).")
 	ew.println("  - Test FAILED_AUTO_UPGRADE and opted-out near-EOL databases on a snapshot copy")
 	ew.println("    before AWS maintenance windows.")
-
-	var degradedCov []scan.RegionCoverage
-	for _, cov := range rep.RegionCoverage {
-		if (cov.Events != "" && cov.Events != "complete") ||
-			(cov.Lifecycles != "" && cov.Lifecycles != "complete") ||
-			(cov.EngineVersions != "" && cov.EngineVersions != "complete") {
-			degradedCov = append(degradedCov, cov)
-		}
-	}
-	if len(degradedCov) > 0 {
-		ew.println("\nDegraded Metadata Coverage:")
-		for _, cov := range degradedCov {
-			ew.printf("  ! %s: events=%s, lifecycles=%s, engine_versions=%s\n", cov.Region, cov.Events, cov.Lifecycles, cov.EngineVersions)
-		}
-	}
-
-	if len(rep.Warnings) > 0 {
-		ew.println("\nWarnings:")
-		for _, warn := range rep.Warnings {
-			for _, line := range wrapWarningLine(warn, 126) {
-				ew.println(line)
-			}
-		}
-	}
 	return ew.err
 }
 

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -19,14 +20,19 @@ import (
 	"github.com/coldproofdev/coldproof/internal/scan"
 )
 
+// ErrIncompleteReport is returned after a report has been written when a supporting lookup did not
+// fully succeed, so the report may understate cost or risk. The process exits with code 2.
+var ErrIncompleteReport = errors.New("report written but incomplete")
+
 func newScanCmd() *cobra.Command {
 	var (
-		regionsFlag string
-		allRegions  bool
-		profile     string
-		format      string
-		outPath     string
-		skipPricing bool
+		regionsFlag     string
+		allRegions      bool
+		profile         string
+		format          string
+		outPath         string
+		skipPricing     bool
+		allowIncomplete bool
 	)
 
 	cmd := &cobra.Command{
@@ -92,12 +98,19 @@ func newScanCmd() *cobra.Command {
 
 			switch strings.ToLower(format) {
 			case "json":
-				return report.WriteJSON(out, rep)
+				err = report.WriteJSON(out, rep)
 			case "table", "text":
-				return report.WriteTable(out, rep)
+				err = report.WriteTable(out, rep)
 			default:
 				return fmt.Errorf("unsupported --format %q (expected table or json)", format)
 			}
+			if err != nil {
+				return err
+			}
+			if reasons := rep.IncompleteReasons(); len(reasons) > 0 && !allowIncomplete {
+				return fmt.Errorf("%w (%s); pass --allow-incomplete to exit 0", ErrIncompleteReport, strings.Join(reasons, "; "))
+			}
+			return nil
 		},
 	}
 
@@ -107,6 +120,8 @@ func newScanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&format, "format", "table", "Output format: table or json")
 	cmd.Flags().StringVar(&outPath, "out", "", "Optional file path to write output")
 	cmd.Flags().BoolVar(&skipPricing, "offline-rates", false, "Use documented baseline US rates without calling pricing:GetProducts")
+
+	cmd.Flags().BoolVar(&allowIncomplete, "allow-incomplete", false, "Exit 0 even when a supporting lookup failed and the report is incomplete (default: exit 2)")
 
 	return cmd
 }
